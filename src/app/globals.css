@@ -5160,3 +5160,43 @@
 .cloudsea-map-pane .map-tile-error { pointer-events: none; }
 .fireglow-map .map-tile-error button,
 .cloudsea-map-pane .map-tile-error button { pointer-events: auto; }
+
+/* ============================================================
+   ICP / 公安备案页脚（SiteFilingFooter）
+   仅在配置真实备案号后渲染。固定在视口底角、紧凑不抢焦点；
+   pointer-events 只在链接本身开启，避免遮挡页面其余部分。
+   ============================================================ */
+.site-filing-footer {
+  position: fixed;
+  right: max(8px, env(safe-area-inset-right));
+  bottom: max(6px, env(safe-area-inset-bottom));
+  z-index: 1000;
+  max-width: min(92vw, 640px);
+  pointer-events: none;
+}
+.site-filing-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  justify-content: flex-end;
+  padding: 4px 8px;
+  border-radius: var(--radius-pill, 999px);
+  background: color-mix(in srgb, var(--bg, #02070b) 82%, transparent);
+  backdrop-filter: blur(4px);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.site-filing-footer a {
+  pointer-events: auto;
+  color: inherit;
+  text-decoration: none;
+}
+@media (hover: hover) {
+  .site-filing-footer a:hover { color: var(--text); text-decoration: underline; }
+}
+.site-filing-footer a:focus-visible {
+  outline: 2px solid var(--green-soft);
+  outline-offset: 2px;
+  border-radius: 4px;
+}

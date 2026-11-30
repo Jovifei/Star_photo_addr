@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { StoreProvider } from "@/lib/store";
 import ProductStateBridge from "@/components/ProductStateBridge";
 import VisualViewportSize from "@/components/VisualViewportSize";
+import SiteFilingFooter from "@/components/SiteFilingFooter";
 import "./globals.css";
 import "./theme-unified.css";
 import "@/components/workspace/workspace-shell.css";
@@ -73,6 +74,7 @@ export default function RootLayout({
             <ProductStateBridge />
           </Suspense>
           {children}
+          <SiteFilingFooter />
         </StoreProvider>
       </body>
     </html>

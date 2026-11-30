@@ -1,0 +1,6 @@
+# 逐星｜star-weather-planner — photo.joviluma.com
+# Allow full crawling of public pages. Sitemap lives at the stable root.
+User-agent: *
+Allow: /
+
+Sitemap: https://photo.joviluma.com/sitemap.xml
