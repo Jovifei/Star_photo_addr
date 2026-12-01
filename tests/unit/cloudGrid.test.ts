@@ -18,6 +18,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Preserve the pre-optimization contract independently of the implementation.
+function originalBilinear(u: number, v: number, values: Array<number | null | undefined>, rows: number, cols: number): number | null {
+  if (rows < 1 || cols < 1 || values.length < rows * cols) return null;
+  if (rows === 1 && cols === 1) return values[0] ?? null;
+  const x = Math.max(0, Math.min(cols - 1, u)), y = Math.max(0, Math.min(rows - 1, v));
+  const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(cols - 1, x0 + 1), y1 = Math.min(rows - 1, y0 + 1);
+  const tx = x - x0, ty = y - y0;
+  const corners = [
+    { value: values[y0 * cols + x0], weight: (1 - tx) * (1 - ty) },
+    { value: values[y0 * cols + x1], weight: tx * (1 - ty) },
+    { value: values[y1 * cols + x0], weight: (1 - tx) * ty },
+    { value: values[y1 * cols + x1], weight: tx * ty },
+  ].filter((corner) => typeof corner.value === "number" && Number.isFinite(corner.value));
+  if (!corners.length) return null;
+  const totalWeight = corners.reduce((sum, corner) => sum + corner.weight, 0);
+  return totalWeight > 0 ? corners.reduce((sum, corner) => sum + (corner.value as number) * corner.weight, 0) / totalWeight : null;
+}
+
 describe("云图网格与时间轴", () => {
   it("为高、中、低云使用可区分的颜色并限制比例范围", () => {
     expect(cloudLayerValueToColor("high", 50)).toContain("121, 207, 226");
@@ -41,6 +59,28 @@ describe("云图网格与时间轴", () => {
     expect(bilinearInterpolate(0.5, 0.5, [0, 100, 100, 0], 2, 2)).toBeCloseTo(50);
     expect(bilinearInterpolate(0.5, 0.5, [null, 100, null, null], 2, 2)).toBe(100);
     expect(bilinearInterpolate(0.5, 0.5, [null, null, null, null], 2, 2)).toBeNull();
+  });
+
+  it("与原始插值逐值一致，包括缺失角、极值和退化网格", () => {
+    const cases = [NaN, Infinity, -Infinity, -1, -0, 0, 0.125, 0.5, 1, 1.999, 2, 4, 1e100];
+    const values: Array<number | null | undefined> = [null, undefined, NaN, Infinity, -Infinity, -0, 0, 0.1, -37.25, 100, 1e200, -1e200];
+    let seed = 0x18f31;
+    const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 0x100000000; };
+    for (const [rows, cols] of [[0, 2], [1, 1], [1, 2], [2, 1], [2, 2], [3, 5]]) {
+      for (let sample = 0; sample < 80; sample += 1) {
+        const length = sample % 7 === 0 ? Math.max(0, rows * cols - 1) : rows * cols;
+        const grid = Array.from({ length }, () => values[Math.floor(random() * values.length)]);
+        for (let index = 0; index < cases.length; index += 1) {
+          const u = cases[index], v = sample % 2 ? cases[(index * 7 + sample) % cases.length] : random() * 6 - 2;
+          expect(Object.is(bilinearInterpolate(u, v, grid, rows, cols), originalBilinear(u, v, grid, rows, cols))).toBe(true);
+        }
+      }
+    }
+    expect(Number.isNaN(bilinearInterpolate(0, 0, [NaN], 1, 1))).toBe(true);
+    expect(bilinearInterpolate(0, 0, [null, 5, null, null], 2, 2)).toBeNull();
+    for (const [rows, cols] of [[NaN, 2], [2, NaN], [Infinity, 2], [2, Infinity], [-Infinity, 2], [2, -Infinity]]) {
+      expect(Object.is(bilinearInterpolate(0.25, 0.75, [1, 2, 3, 4], rows, cols), originalBilinear(0.25, 0.75, [1, 2, 3, 4], rows, cols))).toBe(true);
+    }
   });
 
   it("支持 20:00 到次日 05:00 的第 10 档，并计算三层平均值", () => {

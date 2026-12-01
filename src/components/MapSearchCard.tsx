@@ -8,7 +8,7 @@ import SearchCombobox from "@/components/SearchCombobox";
 import { resolveElevation } from "@/lib/elevationLookup";
 import RecommendationQuickControls from "@/components/RecommendationQuickControls";
 import AdaptiveSheet from "@/components/ui/AdaptiveSheet";
-import { useMobilePanelViewport } from "@/components/ResponsiveMapControls";
+import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import { LocateFixed, SlidersHorizontal } from "lucide-react";
 
 /** Search row + top-level location and recommendation controls. */
@@ -56,7 +56,7 @@ export default function MapSearchCard() {
         <button
           type="button"
           className="locate-button"
-          aria-label="使用我的当前位置"
+          aria-label={loading ? "定位中" : "使用我的当前位置（我的位置、定位）"}
           onClick={locate}
           disabled={loading}
         >

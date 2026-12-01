@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { useEffect, useMemo, useState, lazy, Suspense } from "react";
 import { Cloud, Moon, Mountain, AlertTriangle, Loader2 } from "lucide-react";
 import type { HourEvaluation, Location } from "@/lib/types";

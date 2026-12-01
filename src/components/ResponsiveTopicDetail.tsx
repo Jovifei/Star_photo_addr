@@ -64,7 +64,7 @@ export default function ResponsiveTopicDetail({
         .filter((element) => !element.hidden && element.offsetParent !== null);
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!layer || !layer.contains(document.activeElement)) return;
+      if (!layer || (!layer.contains(document.activeElement) && document.activeElement !== triggerRef.current)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCloseRef.current();
@@ -85,13 +85,24 @@ export default function ResponsiveTopicDetail({
     };
 
     document.addEventListener("keydown", onKeyDown);
+    const observer = new MutationObserver(() => {
+      const close = layer?.querySelector<HTMLElement>("[data-detail-close]");
+      if (!close) return;
+      observer.disconnect();
+      if (document.activeElement === triggerRef.current || document.activeElement === layer?.querySelector(".topic-detail-backdrop")) {
+        close.focus({ preventScroll: true });
+      }
+    });
+    if (layer) observer.observe(layer, { childList: true, subtree: true });
     const frame = window.requestAnimationFrame(() => {
+      if (document.activeElement !== triggerRef.current && document.activeElement !== layer?.querySelector(".topic-detail-backdrop")) return;
       const close = layer?.querySelector<HTMLElement>("[data-detail-close]");
       (close ?? focusables()[0])?.focus({ preventScroll: true });
     });
 
     return () => {
       window.cancelAnimationFrame(frame);
+      observer.disconnect();
       document.removeEventListener("keydown", onKeyDown);
       unlock();
       const trigger = triggerRef.current;

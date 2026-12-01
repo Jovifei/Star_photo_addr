@@ -7,6 +7,7 @@
 // "colour region" reading instead of isolated dots. Cells beyond the
 // influence radius stay transparent so empty regions are not painted.
 import { FIRE_GLOW_INDEX_BANDS } from "./fireglow";
+import { overlayRowLatitude } from "./overlayProjection";
 
 export interface OverlayPoint {
   latitude: number;
@@ -72,30 +73,43 @@ export function interpolateScoreGrid(
   if (!valid.length) return grid;
   const [south, west] = bounds[0];
   const [north, east] = bounds[1];
-  const latStep = (north - south) / (height - 1);
-  const lngStep = (east - west) / (width - 1);
+  const lngStep = (east - west) / width;
+  const weights = new Float64Array(width);
+  const weightedScores = new Float64Array(width);
+  const direct = new Uint8Array(width);
   for (let row = 0; row < height; row += 1) {
-    const lat = south + row * latStep;
+    const lat = overlayRowLatitude(south, north, row, height);
     const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
-    for (let column = 0; column < width; column += 1) {
-      const lng = west + column * lngStep;
-      let weightSum = 0;
-      let scoreSum = 0;
-      for (const point of valid) {
+    // Latitude alone bounds distance; retain a margin for floating-point rounding.
+    const rowPoints = valid.filter((point) => Math.abs((point.latitude - lat) * 111.32) <= INFLUENCE_KM + 1e-9);
+    weights.fill(0); weightedScores.fill(0); direct.fill(0);
+    const longitudeReach = INFLUENCE_KM / (111.32 * cosLat);
+    for (const point of rowPoints) {
+      const first = (point.longitude - longitudeReach - west) / lngStep - 0.5;
+      const last = (point.longitude + longitudeReach - west) / lngStep - 0.5;
+      // Conservative bounds only discard cells that cannot receive this site's weight.
+      const start = lngStep === 0 ? 0 : Math.max(0, Math.ceil(Math.min(first, last) - 1e-9));
+      const end = lngStep === 0 ? width - 1 : Math.min(width - 1, Math.floor(Math.max(first, last) + 1e-9));
+      for (let column = start; column <= end; column += 1) {
+        if (direct[column]) continue;
+        const lng = west + (column + 0.5) * lngStep;
         const distance = distanceKmFlat(lat, lng, point.latitude, point.longitude, cosLat);
         if (distance < 0.5) {
           // 网格恰落在站点上：直接取站点值，避免权重除法退化。
-          weightSum = 1;
-          scoreSum = point.score as number;
-          break;
+          weights[column] = 1;
+          weightedScores[column] = point.score as number;
+          direct[column] = 1;
+          continue;
         }
         if (distance > INFLUENCE_KM) continue;
         const weight = 1 / Math.pow(distance, IDW_POWER);
-        weightSum += weight;
-        scoreSum += weight * (point.score as number);
+        weights[column] += weight;
+        weightedScores[column] += weight * (point.score as number);
       }
-      if (weightSum > 0) {
-        grid[row * width + column] = scoreSum / weightSum;
+    }
+    for (let column = 0; column < width; column += 1) {
+      if (weights[column] > 0) {
+        grid[row * width + column] = weightedScores[column] / weights[column];
       }
     }
   }
@@ -115,7 +129,8 @@ export function buildProbabilityOverlay(points: OverlayPoint[]): ProbabilityOver
   const image = context.createImageData(DEFAULT_GRID_WIDTH, height);
   for (let index = 0; index < grid.length; index += 1) {
     const value = grid[index];
-    const pixel = index * 4;
+    const row = Math.floor(index / DEFAULT_GRID_WIDTH);
+    const pixel = ((height - 1 - row) * DEFAULT_GRID_WIDTH + index % DEFAULT_GRID_WIDTH) * 4;
     if (!Number.isFinite(value)) {
       image.data[pixel + 3] = 0;
       continue;

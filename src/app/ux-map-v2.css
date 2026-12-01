@@ -19,32 +19,9 @@
 .map-panel-drag-handle:active { cursor: grabbing; }
 
 /* Make the two information-heavy controls readable before the user adjusts them. */
-.observing-map-control.map-panel-managed {
-  width: clamp(320px, 22vw, 390px);
-  max-width: calc(100vw - 32px);
-}
-.cloud-control.map-panel-managed {
-  width: clamp(330px, 23vw, 420px);
-  max-width: calc(100vw - 32px);
-}
-.observing-map-control.map-panel-managed,
-.cloud-control.map-panel-managed {
-  font-size: 13px;
-  line-height: 1.45;
-}
-.observing-map-control.map-panel-managed :is(button, select, input),
-.cloud-control.map-panel-managed :is(button, select, input) {
+.observing-map-control.map-panel-managed :is(button, select, input), .cloud-control.map-panel-managed :is(button, select, input) {
   font-size: 12px;
 }
-.observing-map-control.map-panel-managed > small,
-.cloud-control.map-panel-managed small,
-.source-status-panel,
-.source-status-help {
-  font-size: 11px;
-  line-height: 1.5;
-}
-.observing-map-control-title b,
-.cloud-control-head b { font-size: 14px; }
 
 /* 2026-08-22 P2: the layout manager collapses into a gear popover so the
    top-centre strip stays reserved for the layer bar. */
@@ -109,126 +86,11 @@
 .map-panel-manager:focus-within > small { display: block; }
 
 /* Replace the four square channel tiles with readable horizontal percentage bars. */
-.cloud-mode-tabs {
-  display: grid !important;
-  grid-template-columns: 1fr !important;
-  gap: 7px !important;
-}
-.cloud-mode-tabs button.cloud-channel-bar {
-  position: relative;
-  isolation: isolate;
-  display: grid !important;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  min-height: 40px;
-  overflow: hidden;
-  padding: 7px 11px !important;
-  border-radius: 9px !important;
-  text-align: left;
-  background: rgba(4, 20, 29, .88) !important;
-}
-.cloud-mode-tabs button.cloud-channel-bar::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 0 auto 0 0;
-  width: var(--cloud-channel-value, 0%);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--cloud-channel-accent) 32%, transparent), color-mix(in srgb, var(--cloud-channel-accent) 10%, transparent));
-  transition: width 220ms ease;
-}
-.cloud-mode-tabs button.cloud-channel-bar::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 2px;
-  background: linear-gradient(90deg, var(--cloud-channel-accent), transparent);
-  opacity: .42;
-}
-.cloud-mode-tabs button.cloud-channel-bar span { color: #dceaf0; font-size: 12px; font-weight: 650; }
-.cloud-mode-tabs button.cloud-channel-bar b { color: var(--cloud-channel-accent); font-size: 14px; font-variant-numeric: tabular-nums; }
-.cloud-mode-tabs button.cloud-channel-bar.active {
-  border-color: var(--cloud-channel-accent) !important;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cloud-channel-accent) 45%, transparent);
-}
 
 /* P4-A: low-frequency map references live in one disclosure surface. The
    child components still own their content; this wrapper only changes where
    they are laid out so legacy canvas offsets cannot leak into the inspector
    or mobile sheet. */
-.map-reference-tools {
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius, 12px);
-  background: rgba(4, 18, 25, .52);
-}
-.map-reference-tools > summary {
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  padding: 8px 10px;
-  color: var(--text);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  list-style-position: inside;
-}
-.map-reference-tools > summary::marker { color: var(--green-soft); }
-.map-reference-tools > summary:focus-visible {
-  outline: 2px solid var(--green, #79cfe2);
-  outline-offset: -2px;
-}
-.map-reference-tools-body {
-  min-width: 0;
-  display: grid;
-  gap: 10px;
-  padding: 0 10px 10px;
-}
-.map-stage .map-reference-tools .map-view-actions,
-.map-stage .map-reference-tools .map-legend,
-.map-stage .map-reference-tools .map-boundary-status,
-.workspace-inspector .map-reference-tools .map-view-actions,
-.workspace-inspector .map-reference-tools .map-legend,
-.workspace-inspector .map-reference-tools .map-boundary-status {
-  position: static;
-  inset: auto;
-  top: auto;
-  right: auto;
-  bottom: auto;
-  left: auto;
-  width: auto;
-  max-width: none;
-  transform: none;
-  z-index: auto;
-  pointer-events: auto;
-}
-.map-reference-tools .map-view-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: stretch;
-  gap: 7px;
-}
-.map-reference-tools .map-view-actions .boundary-legend {
-  grid-column: 1 / -1;
-}
-.map-reference-tools .map-view-actions > button {
-  min-height: 40px;
-}
-.map-reference-tools .map-legend {
-  display: block;
-  padding: 6px 0;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  pointer-events: auto;
-}
-.map-reference-tools .map-boundary-status {
-  display: inline-flex;
-  padding: 7px 0;
-  border: 0;
-  background: transparent;
-}
 
 /* P4-B: render-layer status lanes. These classes describe visual placement
    only; MapTileStatus and SatelliteLayer remain the fact owners. */
@@ -298,12 +160,6 @@
 .map-boundary-status.available { color: #aee9d0; }
 .map-boundary-status.unavailable { color: #e8c27d; }
 
-.bortle-control.map-panel-managed .bortle-unavailable-label {
-  color: #e8c27d !important;
-  font-size: 10px !important;
-  font-weight: 650;
-}
-
 .nav-tab { display: grid; gap: 1px; line-height: 1.1; }
 .nav-tab .nav-tab-hint { color: var(--muted); font-size: 9px; font-weight: 500; letter-spacing: 0; }
 .nav-tab.active .nav-tab-hint { color: color-mix(in srgb, var(--green-soft) 72%, var(--muted)); }
@@ -326,11 +182,6 @@
 }
 
 @media (max-width: 768px) {
-  .observing-map-control.map-panel-managed,
-  .cloud-control.map-panel-managed {
-    max-width: calc(100vw - 36px);
-    transform-origin: top left !important;
-  }
   .map-panel-manager {
     top: auto;
     right: 10px;

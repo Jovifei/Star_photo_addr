@@ -63,6 +63,40 @@ describe("shared forecast client", () => {
     expect(second.data.locations[0]?.metadata?.providerRunAt).toBeNull();
   });
 
+  it("retains a legacy undefined source time as the original fetch time, without inventing a model run", async () => {
+    vi.resetModules();
+    const body = payload();
+    const fetchedAt = body.metadata.fetchedAt;
+    delete (body.metadata as { sourceFetchedAt?: string }).sourceFetchedAt;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(body)));
+    const { requestForecastResponse } = await import("@/lib/forecastClient");
+    const result = await requestForecastResponse([POINT], "icon");
+    expect(result.stale).toBe(false);
+    expect(result.data.metadata?.sourceFetchedAt).toBe(fetchedAt);
+    expect(result.data.locations[0]?.metadata?.sourceFetchedAt).toBe(fetchedAt);
+    expect(result.data.locations[0]?.metadata?.providerRunAt).toBeNull();
+  });
+
+  it.each(["batch", "point"] as const)("does not fill an explicitly null %s source time from fetchedAt", async (scope) => {
+    vi.resetModules();
+    const body = payload();
+    const local = { ...body.locations[0]!.metadata };
+    if (scope === "batch") {
+      body.metadata = { ...body.metadata, sourceFetchedAt: null as unknown as string };
+      delete (local as { sourceFetchedAt?: string }).sourceFetchedAt;
+    } else {
+      local.sourceFetchedAt = null as unknown as string;
+    }
+    body.locations[0]!.metadata = local;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(body)));
+    const { requestForecastResponse } = await import("@/lib/forecastClient");
+    const result = await requestForecastResponse([POINT], "icon");
+    expect(result.stale).toBe(true);
+    expect(result.data.locations[0]?.metadata?.sourceFetchedAt).toBeNull();
+    expect(result.data.locations[0]?.metadata?.providerRunAt).toBeNull();
+    expect(result.data.locations[0]?.metadata?.stale).toBe(true);
+  });
+
   it("bounds different keys and marks an old source or stale header as unusable", async () => {
     vi.resetModules();
     let active = 0;

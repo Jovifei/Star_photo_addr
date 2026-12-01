@@ -1,5 +1,6 @@
 import { expect, test } from "./offline-test.js";
 import { CLOUD_SEA_SCORE_VERSION } from "../../src/lib/cloudsea";
+import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
 
 const onePixelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -56,7 +57,7 @@ test("cloudsea renders pressure-derived evidence and opens the evidence inspecto
         date,
         model: "gfs",
         scoreVersion: CLOUD_SEA_SCORE_VERSION,
-        generatedAt: `${date}T00:30:00.000Z`,
+        ...freshCloudSeaFixture(["cs-taizijian"]),
         source: "E2E surface + pressure-level model profile",
         stale: false,
         surface: { status: "available", availableSites: 54, totalSites: 54, failedSites: 0 },
@@ -126,7 +127,7 @@ test("cloudsea labels partial ground-weather coverage as degraded", async ({ pag
         date,
         model: "gfs",
         scoreVersion: CLOUD_SEA_SCORE_VERSION,
-        generatedAt: `${date}T00:30:00.000Z`,
+        ...freshCloudSeaFixture(["cs-taizijian"]),
         source: "E2E partial surface coverage",
         stale: false,
         refreshError: "地面天气仅 2/54 地点窗口完整",

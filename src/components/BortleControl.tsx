@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { useState } from "react";
 import { useStore } from "@/lib/store";
 import { ASSET_UNAVAILABLE_HINT, hasDarkSkyLayer } from "@/lib/assets";

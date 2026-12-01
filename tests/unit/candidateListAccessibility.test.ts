@@ -22,7 +22,7 @@ function setup() {
 describe("candidate card independent controls", () => {
   it("uses a native selection button without nested controls", () => {
     const { onPick, card } = setup();
-    const pick = within(card).getByRole("button", { name: "选择候选地点 测试机位" });
+    const pick = within(card).getByRole("button", { name: /选择候选地点 .*测试机位 浙江 · 0m/ });
     expect(pick.tagName).toBe("BUTTON");
     expect(pick.querySelector("button, a, [tabindex], [role=button]")).toBeNull();
     fireEvent.click(pick);

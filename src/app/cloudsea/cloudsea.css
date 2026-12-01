@@ -521,6 +521,16 @@
   animation: csDetailSlideIn 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.cloudsea-detail-pending {
+  padding: 16px;
+  overflow: auto;
+  animation: none;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-detail-pending { display: none; }
+}
+
 @keyframes csDetailSlideIn {
   from {
     opacity: 0;

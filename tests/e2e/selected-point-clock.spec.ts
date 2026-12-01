@@ -2,6 +2,7 @@ import { test, expect } from "./offline-test.js";
 import { readFileSync } from "node:fs";
 import { buildNormalizedForecasts, installNextApiMock, installOpenMeteoMock } from "./mock-open-meteo.js";
 import { addDays, currentNightKey, initialForecastTime } from "../../src/lib/nighttime";
+import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 import type { HourWeather } from "../../src/lib/types";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/open-meteo.json", import.meta.url), "utf8"));
@@ -40,6 +41,7 @@ test("point auto clock uses LA timezone and keeps available facts when ICON cann
   const context = page.getByTestId("home-context-strip");
   await expect(context).toHaveAttribute("data-forecast-time", initialForecastTime(now, "America/Los_Angeles"));
   await expect(context).toHaveAttribute("data-night-key", currentNightKey(now, "America/Los_Angeles"));
+  await expandMobileDataSheet(page);
   const facts = page.getByRole("region", { name: "当前时次原始天气" });
   await expect(facts).toContainText("云");
   await expect(facts).toContainText("ICON");

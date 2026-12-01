@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { useStore } from "@/lib/store";
 import { toggleBortleLevel } from "@/lib/bortleFilters";
-import { OBSERVING_SITES } from "@/lib/observingSites";
+import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
 import type { BortleLevel } from "@/lib/types";
 
 /**
@@ -70,7 +70,7 @@ export default function BortleFilterBar({
             type="button"
             aria-pressed={pressed}
             data-score-threshold={BORTLE_SCORE_THRESHOLDS[level]}
-            aria-label={`筛选目录参考 B${level} 点位，${BORTLE_DESCRIPTIONS[level]}，推荐门槛 ≥${BORTLE_SCORE_THRESHOLDS[level]} 分，${counts[level]} 个`}
+            aria-label={`筛选目录参考 B${level} 点位：B${level} ${BORTLE_DESCRIPTIONS[level]} ≥${BORTLE_SCORE_THRESHOLDS[level]}分，${counts[level]} 个`}
             title={`目录参考 B${level}：${BORTLE_DESCRIPTIONS[level]}；推荐门槛预设 ≥${BORTLE_SCORE_THRESHOLDS[level]} 分；仅用于点位库筛选，不是当前栅格或现场 SQM 实测`}
             onClick={() => {
               if (variant === "command") {

@@ -29,6 +29,15 @@ function forecast(model: ForecastModel, visibility: number | null, stale = false
 }
 
 describe("candidate night evidence", () => {
+  it("distinguishes legacy acquisition timestamps from an explicitly missing source", () => {
+    const legacy = forecast("best_match", 20_000);
+    delete legacy.metadata!.sourceFetchedAt;
+    expect(projectCandidateNight(legacy, LOCATION, NIGHT, 0, "best_match", NOW).sourceFetchedAt).toBe(FETCHED_AT);
+    const missing = { ...legacy, metadata: { ...legacy.metadata!, sourceFetchedAt: null as unknown as string } };
+    const result = projectCandidateNight(missing, LOCATION, NIGHT, 0, "best_match", NOW);
+    expect(result.sourceFetchedAt).toBeNull();
+    expect(result.evaluation).toBeNull();
+  });
   it("needs the previous evening after midnight instead of scoring six truncated hours", () => {
     const full = forecast("best_match", 20_000);
     const truncated = { ...full, hourly: full.hourly.slice(4) };

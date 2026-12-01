@@ -1,5 +1,5 @@
 import { evaluateNight, statusMeta } from "./scoring";
-import { forecastTrustIssue, missingNightInputs } from "./forecastIntegrity";
+import { forecastSourceFetchedAt, forecastTrustIssue, missingNightInputs } from "./forecastIntegrity";
 import { isInNight } from "./nighttime";
 import type { ForecastModel, HourWeather, Location, LocationForecast, NightEvaluation } from "./types";
 
@@ -61,7 +61,7 @@ export function projectCandidateNight(
   now = Date.now(),
 ): CandidateNightEvidence {
   const model = forecast?.metadata?.model ?? null;
-  const sourceFetchedAt = forecast?.metadata?.sourceFetchedAt ?? forecast?.fetchedAt ?? null;
+  const sourceFetchedAt = forecastSourceFetchedAt(forecast);
   const coordinatesMismatch = Boolean(forecast &&
     (forecast.requestedLatitude !== undefined || forecast.requestedLongitude !== undefined) &&
     (!Number.isFinite(forecast.requestedLatitude) || !Number.isFinite(forecast.requestedLongitude) ||

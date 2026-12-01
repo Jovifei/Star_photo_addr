@@ -26,4 +26,17 @@ describe("moon phase direction", () => {
     expect(result.moonPhaseAngle).toBeGreaterThanOrEqual(0);
     expect(result.moonPhaseAngle).toBeLessThan(360);
   });
+
+  it("preserves the galactic reference and isolates geometry by time and observer", () => {
+    const date = new Date("2026-08-12T12:00:00Z");
+    const reference = astronomyAt(date, LOCATION);
+    expect(reference.galacticAltitude).toBeCloseTo(30.7420496487, 7);
+    expect(reference.galacticAzimuth).toBeCloseTo(174.0075634949, 7);
+    expect(astronomyAt(date, { ...LOCATION, latitude: 31 }).galacticAltitude).not.toBe(reference.galacticAltitude);
+    expect(astronomyAt(date, { ...LOCATION, longitude: 121 }).galacticAzimuth).not.toBe(reference.galacticAzimuth);
+    expect(astronomyAt(date, { ...LOCATION, elevation: 2000 }).moonAltitude).not.toBe(reference.moonAltitude);
+    expect(astronomyAt(new Date(date.getTime() + 3_600_000), LOCATION).sunAltitude).not.toBe(reference.sunAltitude);
+    reference.sunAltitude = 999;
+    expect(astronomyAt(date, LOCATION).sunAltitude).toBeCloseTo(-15.3699333475, 7);
+  });
 });

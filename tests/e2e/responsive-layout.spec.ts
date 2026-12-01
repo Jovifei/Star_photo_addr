@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./offline-test.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 import { CLOUD_SEA_SCORE_VERSION } from "../../src/lib/cloudsea";
+import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
 
 const onePixelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -159,7 +160,7 @@ test.describe("responsive layout contract", () => {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          date, model: "gfs", generatedAt: `${date}T00:30:00.000Z`, source: "E2E GFS fixture", stale: false,
+          date, model: "gfs", ...freshCloudSeaFixture(["cs-taizijian"]), source: "E2E GFS fixture", stale: false,
           surface: { status: "available", availableSites: 54, totalSites: 54, failedSites: 0 },
           pressure: { status: "available", availableSites: 54, totalSites: 54, failedSites: 0 },
           sites: { "cs-taizijian": { morning: window, evening: window } },
@@ -270,7 +271,7 @@ test.describe("responsive layout contract", () => {
         body: JSON.stringify({
           date,
           model: "gfs",
-          generatedAt: `${date}T00:30:00.000Z`,
+          ...freshCloudSeaFixture(["cs-taizijian"]),
           source: "E2E surface + pressure-level model profile",
           scoreVersion: CLOUD_SEA_SCORE_VERSION,
           stale: false,

@@ -76,8 +76,10 @@ test("主页默认云量预报与光污染参考，卫星实况需主动选择",
   await expect(page.locator("section.map-stage")).toBeVisible();
   await expect(page.locator(".map-viewport")).toBeVisible();
   if (testInfo.project.name === "desktop") {
-    await expect(page.getByTestId("observation-reason-card")).toBeAttached();
-    await expect(page.getByTestId("observation-reason-card")).not.toContainText("英仙座流星雨");
+    const reason = page.getByTestId("workspace-inspector").getByTestId("observation-reason-card");
+    await expect(reason).toBeVisible();
+    await expect(reason).not.toContainText("英仙座流星雨");
+    await expect(page.getByTestId("observation-reason-card")).toHaveCount(1);
   } else {
     await expect(page.getByTestId("mobile-map-panel-dock")).toBeVisible();
   }

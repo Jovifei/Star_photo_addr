@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { useEffect } from "react";
 import { X, History, Sparkles, ShieldCheck, Mountain, Layers, CloudSun } from "lucide-react";
 import { APP_VERSION_LABEL } from "@/lib/appVersion";

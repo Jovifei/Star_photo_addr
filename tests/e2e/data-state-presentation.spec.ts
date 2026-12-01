@@ -40,10 +40,11 @@ test("new sessions use Best Match while explicit ICON still withholds incomplete
   });
 
   await page.goto("/?lat=30.4694&lng=119.5978&name=default-model");
+  const evidence = page.getByTestId(info.project.name === "mobile" ? "mobile-data-sheet" : "workspace-inspector");
   await expect(page.getByTestId("home-context-strip")).toHaveAttribute("data-model", "BEST_MATCH");
   await expect.poll(() => models).toContain("best_match");
   if (info.project.name === "mobile") await expandMobileDataSheet(page);
-  await expect(page.getByTestId("selected-data-state")).toContainText("当前数据完整");
+  await expect(evidence.getByTestId("selected-data-state")).toContainText("当前数据完整");
 
   if (info.project.name === "desktop") {
     await page.getByRole("tab", { name: "图层与偏好" }).click();
@@ -51,20 +52,20 @@ test("new sessions use Best Match while explicit ICON still withholds incomplete
     await expect(page.getByRole("button", { name: "ICON", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("home-context-strip")).toHaveAttribute("data-model", "ICON");
     await page.getByRole("tab", { name: "地点详情" }).click();
-    await expect(page.getByTestId("observation-reason-card")).toContainText("缺能见度");
+    await expect(evidence.getByTestId("observation-reason-card")).toContainText("缺能见度");
     await page.getByRole("tab", { name: "图层与偏好" }).click();
     await page.getByRole("button", { name: "最佳匹配", exact: true }).click();
     await expect(page.getByRole("button", { name: "最佳匹配", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("home-context-strip")).toHaveAttribute("data-model", "BEST_MATCH");
     await page.getByRole("tab", { name: "地点详情" }).click();
-    await expect(page.getByTestId("selected-data-state")).toContainText("当前数据完整");
+    await expect(evidence.getByTestId("selected-data-state")).toContainText("当前数据完整");
   }
 
   await page.goto(selectedUrl);
   await expect(page.getByTestId("home-context-strip")).toHaveAttribute("data-model", "ICON");
   if (info.project.name === "mobile") await expandMobileDataSheet(page);
-  await expect(page.getByTestId("observation-reason-card")).toContainText("缺能见度");
-  await expect(page.getByTestId("recommendation-eligibility")).toContainText("不发布推荐");
+  await expect(evidence.getByTestId("observation-reason-card")).toContainText("缺能见度");
+  await expect(evidence.getByTestId("recommendation-eligibility")).toContainText("不发布推荐");
 });
 
 for (const project of ["mobile", "desktop"] as const) {
@@ -72,9 +73,11 @@ for (const project of ["mobile", "desktop"] as const) {
     test.skip(info.project.name !== project, `${project} data-state contract runs in its project`);
     await page.setViewportSize(project === "mobile" ? { width: 390, height: 844 } : { width: 1440, height: 900 });
     await page.goto(selectedUrl);
-    await expect(page.getByTestId("observation-reason-card")).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId("selected-data-state")).toContainText("当前数据完整");
-    await expect(page.getByTestId("recommendation-eligibility")).toContainText("已通过推荐数据门禁");
+    if (project === "mobile") await expandMobileDataSheet(page);
+    const evidence = page.getByTestId(project === "mobile" ? "mobile-data-sheet" : "workspace-inspector");
+    await expect(evidence.getByTestId("observation-reason-card")).toBeVisible({ timeout: 20_000 });
+    await expect(evidence.getByTestId("selected-data-state")).toContainText("当前数据完整");
+    await expect(evidence.getByTestId("recommendation-eligibility")).toContainText("已通过推荐数据门禁");
     if (project === "mobile") {
       await expect(page.getByTestId("provider-health-scope")).toHaveCount(0);
     }
@@ -98,10 +101,11 @@ test("HTTP 200 with incomplete scoring fields is partial and withholds recommend
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ locations, metadata: locations[0]?.metadata }) });
   });
   await page.goto(selectedUrl);
-  await expect(page.getByTestId("selected-data-state")).toContainText("数据部分可用", { timeout: 20_000 });
-  await expect(page.getByTestId("observation-reason-card")).toContainText("缺能见度");
-  await expect(page.getByTestId("observation-reason-card")).not.toContainText("正在同步");
-  await expect(page.getByTestId("recommendation-eligibility")).toContainText("不发布推荐");
+  const evidence = page.getByTestId("workspace-inspector");
+  await expect(evidence.getByTestId("selected-data-state")).toContainText("数据部分可用", { timeout: 20_000 });
+  await expect(evidence.getByTestId("observation-reason-card")).toContainText("缺能见度");
+  await expect(evidence.getByTestId("observation-reason-card")).not.toContainText("正在同步");
+  await expect(evidence.getByTestId("recommendation-eligibility")).toContainText("不发布推荐");
   await expect(page.locator(".candidate-score-number strong").filter({ hasText: "94" })).toHaveCount(0);
 });
 
@@ -271,8 +275,9 @@ test("provider degradation stays separate from selected-data eligibility", async
     }),
   }));
   await page.goto(selectedUrl);
-  await expect(page.getByTestId("selected-data-state")).toContainText("当前数据完整", { timeout: 20_000 });
-  await expect(page.getByTestId("recommendation-eligibility")).toContainText("已通过推荐数据门禁");
+  const evidence = page.getByTestId("workspace-inspector");
+  await expect(evidence.getByTestId("selected-data-state")).toContainText("当前数据完整", { timeout: 20_000 });
+  await expect(evidence.getByTestId("recommendation-eligibility")).toContainText("已通过推荐数据门禁");
   await page.getByRole("tab", { name: "图层与偏好" }).click();
   await expect(page.getByTestId("provider-health-scope")).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('.source-status-row[data-status="degraded"]').first()).toContainText("上游检测降级");
@@ -283,12 +288,18 @@ test("candidate batch recovers once after transient failure without manual refre
   await page.clock.install();
   let attempts = 0;
   let firstFailureTime = 0;
+  let releaseFailure!: () => void;
+  const firstFailureGate = new Promise<void>((resolve) => { releaseFailure = resolve; });
   await page.route("**/api/forecast?**", async route => {
     const url = new URL(route.request().url());
-    if (url.searchParams.get("model") !== "best_match") return route.fallback();
+    const latitudes = (url.searchParams.get("latitude") ?? "").split(",").filter(Boolean);
+    if (url.searchParams.get("model") !== "best_match" || url.searchParams.get("days") !== "14" || latitudes.length < 2) {
+      return route.fallback();
+    }
     attempts += 1;
     expect(url.searchParams.has("refresh")).toBe(false);
     if (attempts === 1) {
+      await firstFailureGate;
       // Freeze before delivering the failure: response parsing/rendering must
       // not consume the 60-second recovery interval on a slower browser.
       await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 1_000));
@@ -299,6 +310,8 @@ test("candidate batch recovers once after transient failure without manual refre
   });
   await page.goto(selectedUrl);
   if (info.project.name === "mobile") await expandMobileDataSheet(page);
+  await expect(page.locator(".star-window-table")).toBeVisible();
+  releaseFailure();
   await expect(page.getByTestId("candidate-forecast-request-status")).toContainText("天气服务暂时不可用");
   // The response and recovery timer share the frozen failure instant.
   await page.clock.pauseAt(new Date(firstFailureTime + 59_000));

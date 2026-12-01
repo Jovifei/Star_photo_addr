@@ -5,7 +5,7 @@ import {
   installNextApiMock,
   installOpenMeteoMock,
 } from "./mock-open-meteo.js";
-import { openMobileMapPanel } from "./mobile-map-panel.js";
+import { closeMobileMapPanel, openMobileMapPanel } from "./mobile-map-panel.js";
 
 const fixture = JSON.parse(
   readFileSync(new URL("./fixtures/open-meteo.json", import.meta.url), "utf8"),
@@ -36,10 +36,15 @@ test("放大地图后生成编号推荐并可打开现有地点详情", async ({
     "/?lat=30.2741&lng=120.1551&name=%E6%9D%AD%E5%B7%9E&model=gfs&view=combined&overlay=forecast-cloud",
   );
   await expect(page.locator(".leaflet-container")).toBeVisible();
-  await expect(page.getByTestId("observation-reason-card")).toContainText("杭州");
-
+  const sheet = page.getByTestId("mobile-data-sheet");
   if (testInfo.project.name === "mobile") {
-    await expect(page.getByTestId("mobile-data-sheet")).toHaveAttribute("data-level", "half");
+    await expect(sheet).toHaveAttribute("data-level", "peek");
+    await sheet.getByRole("button", { name: "展开数据面板" }).click();
+    await expect(sheet).toHaveAttribute("data-level", "half");
+    await expect(sheet.getByTestId("observation-reason-card")).toContainText("杭州");
+    await sheet.getByRole("button", { name: "收起数据面板" }).click();
+  } else {
+    await expect(page.getByTestId("workspace-inspector").getByTestId("observation-reason-card")).toContainText("杭州");
   }
 
   const docked = await openMobileMapPanel(page, "recommendations");
@@ -47,12 +52,8 @@ test("放大地图后生成编号推荐并可打开现有地点详情", async ({
     // Desktop: the helper opens the merged 图层与偏好 tab, whose
     // recommendation panel starts collapsed.
     const expand = page.getByRole("button", { name: "展开当前视野推荐" });
-    if (
-      (await expand.count()) > 0 &&
-      (await expand.getAttribute("aria-expanded")) !== "true"
-    ) {
-      await expand.click();
-    }
+    await expect(expand).toBeVisible();
+    await expand.click();
   }
   const generate = page.getByRole("button", { name: "生成区域推荐" });
   await expect(generate).toBeEnabled({ timeout: 15000 });
@@ -62,6 +63,14 @@ test("放大地图后生成编号推荐并可打开现有地点详情", async ({
   await expect(firstCard).toBeVisible({ timeout: 15000 });
   await expect(page.locator(".viewport-rank-marker-dot").first()).toHaveText("1");
 
+  const chosenName = (await firstCard.locator(".viewport-recommendation-card-title strong").innerText()).trim();
+  expect(chosenName).not.toBe("");
   await firstCard.click();
-  await expect(page.getByTestId("observation-reason-card")).toBeVisible();
+  if (testInfo.project.name === "mobile") {
+    await closeMobileMapPanel(page);
+    await expect(sheet).toHaveAttribute("data-level", "half");
+    await expect(sheet.getByTestId("observation-reason-card")).toContainText(chosenName);
+  } else {
+    await expect(page.getByTestId("workspace-inspector").getByTestId("observation-reason-card")).toContainText(chosenName);
+  }
 });

@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { useState } from "react";
 import Link from "next/link";
 import {

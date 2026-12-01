@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { Move, RotateCcw, Settings2, Type } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";

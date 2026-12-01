@@ -1,5 +1,136 @@
 import { expect, test } from "./offline-test.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
+
+for (const view of ["", "view=light-pollution&panel=sites&"]) {
+  test(`home ${view} starts the shared point without loading a nationwide basemap`, async ({ page }) => {
+    const basemapZooms: number[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      const tile = url.pathname.match(/^\/(\d+)\/\d+\/\d+\.png$/);
+      if (url.hostname.endsWith("tile.openstreetmap.org") && tile) basemapZooms.push(Number(tile[1]));
+    });
+    await page.goto(`/?${view}lat=30.1755988&lng=118.899697&name=临安太子尖&model=gfs`);
+    const map = page.locator(".leaflet-container[data-map-center]");
+    await expect(map).toHaveAttribute("data-map-zoom", "8");
+    await expect.poll(async () => {
+      const [lat, lng] = (await map.getAttribute("data-map-center"))!.split(",").map(Number);
+      return Math.abs(lat - 30.1755988) + Math.abs(lng - 118.899697);
+    }).toBeLessThan(0.001);
+    expect(basemapZooms).toContain(8);
+    expect(basemapZooms.every(zoom => zoom === 8)).toBe(true);
+    await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+    await expect(map).toHaveAttribute("data-map-zoom", "7");
+  });
+}
+
+for (const topic of [
+  { path: "/fireglow", group: "晨昏窗口" },
+  { path: "/cloudsea", group: "云海时段选择" },
+] as const) {
+  test(`${topic.path} restores the shared point on the map once and preserves later user zoom`, async ({ page }) => {
+    const basemapZooms: number[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      const tile = url.pathname.match(/^\/(\d+)\/\d+\/\d+\.png$/);
+      if (url.hostname.endsWith("tile.openstreetmap.org") && tile) basemapZooms.push(Number(tile[1]));
+    });
+    await page.route("**/api/**", route => route.fulfill({ status: 502, json: { error: "fixture: no supplier request" } }));
+    await page.goto(`${topic.path}?lat=30.1755988&lng=118.899697&name=临安太子尖&model=gfs`);
+    const map = page.locator(".leaflet-container[data-map-center]");
+    await expect(map).toHaveAttribute("data-map-zoom", "8");
+    await expect.poll(async () => {
+      const center = (await map.getAttribute("data-map-center"))!.split(",").map(Number);
+      return Math.abs(center[0] - 30.1755988) + Math.abs(center[1] - 118.899697);
+    }).toBeLessThan(0.001);
+    expect(basemapZooms).toContain(8);
+    expect(basemapZooms.every(zoom => zoom === 8)).toBe(true);
+    await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+    await expect(map).toHaveAttribute("data-map-zoom", "7");
+    const phase = page.getByRole("group", { name: topic.group }).getByRole("button").last();
+    await phase.click();
+    await expect(phase).toHaveAttribute("aria-pressed", "true");
+    await expect(map).toHaveAttribute("data-map-zoom", "7");
+  });
+}
+
+for (const topic of [
+  { path: "/fireglow", phase: "morning", label: "朝霞", group: "晨昏窗口" },
+  { path: "/cloudsea", phase: "evening", label: "傍晚云海", group: "云海时段选择" },
+] as const) {
+  test(`${topic.path} server renders real controls and preserves the shared phase during hydration`, async ({ page }) => {
+    await page.route("**/api/**", route => route.fulfill({ status: 502, json: { error: "fixture: no supplier request" } }));
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const response = await page.goto(`${topic.path}?contextVersion=2&model=icon&phase=${topic.phase}`);
+    expect(response?.status()).toBe(200);
+    const html = await response!.text();
+    expect(html).toContain(`aria-label="${topic.group}"`);
+    expect(html).toContain(topic.label);
+    const serverPhase = await page.evaluate(({ html, group, label }) => {
+      const document = new DOMParser().parseFromString(html, "text/html");
+      const controls = document.querySelector(`[role="group"][aria-label="${group}"]`);
+      return Array.from(controls?.querySelectorAll("button") ?? [])
+        .find(control => control.textContent?.trim() === label)?.getAttribute("aria-pressed");
+    }, { html, group: topic.group, label: topic.label });
+    expect(serverPhase).toBe("true");
+    const button = page.getByRole("group", { name: topic.group }).getByRole("button", { name: topic.label });
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("main")).toHaveCount(1);
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const topic of [
+  { path: "/fireglow", group: "晨昏窗口", before: "朝霞", after: "晚霞", nav: "火烧云" },
+  { path: "/cloudsea", group: "云海时段选择", before: "晨间云海", after: "傍晚云海", nav: "云海" },
+] as const) {
+  test(`${topic.path} accepts a same-route Next Link with a new query`, async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.assign(window, { __originalHistoryMethod: history.replaceState, __originalReplaceState: history.replaceState.bind(history), __sameRouteSentinel: false });
+    });
+    await page.route("**/api/**", route => route.fulfill({ status: 502, json: { error: "fixture: no supplier request" } }));
+    const before = `${topic.path}?contextVersion=2&model=gfs&phase=morning`;
+    const after = `${topic.path}?contextVersion=2&model=icon&phase=evening`;
+    await page.goto(before);
+    // Native history writes exercise Next routing only after client takeover and initial URL publication.
+    await page.waitForFunction(() => history.replaceState !== (window as unknown as { __originalHistoryMethod: History["replaceState"] }).__originalHistoryMethod, undefined, { timeout: 15000 });
+    await expect.poll(() => {
+      const params = new URL(page.url()).searchParams;
+      return params.has("night") && params.has("forecastTime") && params.get("model") === "gfs" && params.get("phase") === "morning";
+    }).toBe(true);
+    await page.evaluate(() => { (window as unknown as { __sameRouteSentinel: boolean }).__sameRouteSentinel = true; });
+    const group = page.getByRole("group", { name: topic.group });
+    await expect(group.getByRole("button", { name: topic.before })).toHaveAttribute("aria-pressed", "true");
+    await page.evaluate(url => history.replaceState(null, "", url), after);
+    const link = page.getByRole("navigation", { name: "页面导航" }).getByRole("link", { name: new RegExp(`^${topic.nav}`) });
+    await expect(link).toHaveAttribute("href", /model=icon/);
+    await page.evaluate(url => {
+      (window as unknown as { __originalReplaceState: typeof history.replaceState }).__originalReplaceState(null, "", url);
+    }, before);
+    await link.click();
+    await expect(group.getByRole("button", { name: topic.after })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => (window as unknown as { __sameRouteSentinel: boolean }).__sameRouteSentinel)).toBe(true);
+  });
+
+  test(`${topic.path} advances the forecast day after Shanghai midnight`, async ({ page }) => {
+    const date = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const next = new Date(`${date}T12:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    const nextDate = next.toISOString().slice(0, 10);
+    await page.clock.install({ time: new Date(`${date}T15:59:30Z`) });
+    const requestedDates: string[] = [];
+    await page.route("**/api/**", route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === `/api${topic.path}/snapshot`) requestedDates.push(url.searchParams.get("date") ?? "");
+      return route.fulfill({ status: 502, json: { error: "fixture: no supplier request" } });
+    });
+    await page.goto(topic.path);
+    await expect.poll(() => requestedDates).toContain(date);
+    await page.clock.fastForward(70_000);
+    await expect.poll(() => requestedDates).toContain(nextDate);
+  });
+}
+
 test("only the relevant Niubeishan transfer reports a coordinate conflict and keeps the selected coordinate", async ({ page }) => {
   await page.route("**/api/**", route => route.fulfill({ status: 502, json: { error: "fixture: no supplier request" } }));
   await page.goto("/fireglow?contextVersion=2&lat=29.782&lng=102.582&name=雅安牛背山&sourceScope=observing&sourceId=finder-147-location&night=2026-10-08");

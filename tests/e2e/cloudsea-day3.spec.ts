@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "./offline-test.js";
 import { CLOUD_SEA_SCORE_VERSION } from "../../src/lib/cloudsea";
+import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
 
 const onePixelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -111,7 +112,7 @@ test("云海日期控件显示日期，并实际请求后日与三日总览的�
         date,
         model: "gfs",
         scoreVersion: CLOUD_SEA_SCORE_VERSION,
-        generatedAt: `${date}T00:30:00.000Z`,
+        ...freshCloudSeaFixture(["cs-taizijian"]),
         source: "E2E surface + pressure-level model profile",
         stale: false,
         surface: { status: "available", availableSites: 54, totalSites: 54, failedSites: 0 },

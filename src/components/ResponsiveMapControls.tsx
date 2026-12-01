@@ -1,6 +1,7 @@
 "use client";
 
 import type { Map as LeafletMap } from "leaflet";
+import dynamic from "next/dynamic";
 import { CloudSun, Layers3, MapPin, Sparkles, X } from "lucide-react";
 import {
   useCallback,
@@ -8,23 +9,26 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
 import { useStore } from "@/lib/store";
 import type { ViewportRecommendation } from "@/lib/viewportRecommendations";
-import BortleControl from "@/components/BortleControl";
-import CloudControl from "@/components/CloudControl";
 import MapLayerBar from "@/components/MapLayerBar";
-import MapReferenceTools from "@/components/MapReferenceTools";
-import ObservingMapControl from "@/components/ObservingMapControl";
-import ViewportRecommendationPanel from "@/components/ViewportRecommendationPanel";
 import AdaptiveSheet from "@/components/ui/AdaptiveSheet";
+import { getMobilePanelSnapshot, useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 
-/** Phones and tablets use the same map-first docked control UI. */
-export const MOBILE_MAP_PANEL_QUERY =
-  "(max-width: 1199px), (max-height: 520px) and (max-width: 1199px)";
+export { MOBILE_MAP_PANEL_QUERY, useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
+
+function MapPanelLoading() {
+  return <p role="status">正在加载地图工具…</p>;
+}
+
+const BortleControl = dynamic(() => import("@/components/BortleControl"), { loading: MapPanelLoading });
+const CloudControl = dynamic(() => import("@/components/CloudControl"), { loading: MapPanelLoading });
+const MapReferenceTools = dynamic(() => import("@/components/MapReferenceTools"), { loading: MapPanelLoading });
+const ObservingMapControl = dynamic(() => import("@/components/ObservingMapControl"), { loading: MapPanelLoading });
+const ViewportRecommendationPanel = dynamic(() => import("@/components/ViewportRecommendationPanel"), { loading: MapPanelLoading });
 
 const PANEL_ITEMS = [
   { id: "layers", label: "图层", title: "地图图层与视图", icon: Layers3 },
@@ -40,20 +44,6 @@ const PANEL_ITEMS = [
 
 type DockPanelKey = (typeof PANEL_ITEMS)[number]["id"];
 type MobilePanelKey = DockPanelKey | "summary";
-
-function getMobilePanelSnapshot(): boolean {
-  return window.matchMedia(MOBILE_MAP_PANEL_QUERY).matches;
-}
-
-function subscribeMobilePanel(onChange: () => void): () => void {
-  const query = window.matchMedia(MOBILE_MAP_PANEL_QUERY);
-  query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
-}
-
-export function useMobilePanelViewport(): boolean {
-  return useSyncExternalStore(subscribeMobilePanel, getMobilePanelSnapshot, () => false);
-}
 
 export default function ResponsiveMapControls({
   mapRef,
@@ -71,7 +61,7 @@ export default function ResponsiveMapControls({
   const mobile = useMobilePanelViewport();
   const { setDetailOpen } = useStore();
   const [requestedPanel, setRequestedPanel] = useState<MobilePanelKey | null>(null);
-  const lastTriggerRef = useRef<HTMLElement | null>(null);
+  const lastTriggerRef = useRef<HTMLButtonElement | null>(null);
   const showMobileDock = variant === "mobile" || (variant === "canvas" && mobile);
   const activePanel = requestedPanel;
 
@@ -93,15 +83,6 @@ export default function ResponsiveMapControls({
       setRequestedPanel(panel);
     },
     [setDetailOpen],
-  );
-  const openPanel = useCallback(
-    (panel: MobilePanelKey) => {
-      if (document.activeElement instanceof HTMLElement) {
-        lastTriggerRef.current = document.activeElement;
-      }
-      selectPanel(panel);
-    },
-    [selectPanel],
   );
 
   useEffect(() => {
@@ -130,9 +111,10 @@ export default function ResponsiveMapControls({
       aria-label="移动端地图工具侧边栏"
     >
       <nav className="mobile-map-panel-rail" aria-label="地图工具快捷入口">
-        <button type="button" aria-label="打开地图工具" aria-expanded={panelOpen}
+        <button type="button" aria-label={panelOpen ? "关闭地图图层工具" : "打开地图图层工具"} aria-expanded={panelOpen}
+          ref={lastTriggerRef}
           aria-controls="mobile-map-panel-drawer" data-testid="mobile-map-panel-open-tools"
-          onClick={() => (panelOpen ? closePanel() : openPanel("layers"))}>
+          onClick={() => (panelOpen ? closePanel() : selectPanel("layers"))}>
           <Layers3 size={18} aria-hidden="true" /><span>图层</span>
         </button>
       </nav>

@@ -7,6 +7,8 @@
 import type { CityCandidate, CloudState } from "./types";
 import { DEFAULT_FORECAST_MODEL } from "./forecastPolicy";
 
+export const MAX_SHORTLIST_SIZE = 20;
+
 /** Default benchmark candidates for initial visit / reset. */
 export const DEFAULT_CANDIDATE_SEEDS: CityCandidate[] = [
   {

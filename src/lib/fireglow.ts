@@ -14,7 +14,7 @@ import { isValidProviderValue } from "./providerWeatherIntegrity";
 // planned refinement; visibility stands in as the haze proxy for now.
 
 import * as Astronomy from "astronomy-engine";
-import { OBSERVING_SITES } from "@/lib/observingSites";
+import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
 import type { ForecastModel } from "@/lib/types";
 import type { FinderWeatherRecord } from "@/lib/stargazingFinderTypes";
 import type { FireGlowSourceQuality } from "@/lib/fireglowQuality";

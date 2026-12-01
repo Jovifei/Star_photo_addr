@@ -67,9 +67,6 @@
   /* The drawer header is the single close affordance while a panel is open.
      Keeping the fixed restore control visible here covers summary content and
      can obscure keyboard focus. */
-  .mobile-map-panel-dock.is-open > .detail-restore {
-    display: none;
-  }
 
   .mobile-map-panel-backdrop {
     position: absolute;
@@ -227,13 +224,8 @@
      map while docked in the drawer. The higher specificity intentionally wins
      over older mobile positioning rules imported earlier. */
   .map-stage .mobile-map-panel-drawer .map-layer-bar,
-  .map-stage .mobile-map-panel-drawer .map-reference-tools,
   .map-stage .mobile-map-panel-drawer .map-view-actions,
   .map-stage .mobile-map-panel-drawer .forecast-theme-switch,
-  .map-stage .mobile-map-panel-drawer .bortle-control,
-  .map-stage .mobile-map-panel-drawer .cloud-control,
-  .map-stage .mobile-map-panel-drawer .observing-map-control,
-  .map-stage .mobile-map-panel-drawer .viewport-recommendation-panel,
   .map-stage .mobile-map-panel-drawer .map-legend,
   .map-stage .mobile-map-panel-drawer .map-boundary-status {
     position: static !important;
@@ -246,19 +238,6 @@
     max-width: none !important;
     margin: 0 !important;
     transform: none !important;
-  }
-
-  .map-stage .mobile-map-panel-drawer .map-reference-tools {
-    display: block;
-    overflow: visible;
-  }
-
-  .map-stage .mobile-map-panel-drawer .map-reference-tools > summary {
-    min-height: 48px;
-  }
-
-  .map-stage .mobile-map-panel-drawer .map-reference-tools-body {
-    min-width: 0;
   }
 
   .map-stage .mobile-map-panel-drawer .map-layer-bar {
@@ -303,57 +282,14 @@
     grid-column: 1 / -1;
   }
 
-  .map-stage .mobile-map-panel-drawer .bortle-control,
   .map-stage .mobile-map-panel-drawer .map-legend,
   .map-stage .mobile-map-panel-drawer .map-boundary-status {
     display: flex !important;
   }
 
-  .map-stage .mobile-map-panel-drawer .bortle-control {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
   .map-stage .mobile-map-panel-drawer .map-legend {
     flex-wrap: wrap;
     justify-content: flex-start;
-  }
-
-  .map-stage .mobile-map-panel-drawer .cloud-control.compact,
-  .map-stage .mobile-map-panel-drawer .observing-map-control,
-  .map-stage .mobile-map-panel-drawer .viewport-recommendation-panel {
-    max-height: none !important;
-    overflow: visible !important;
-  }
-
-  .map-stage .mobile-map-panel-drawer .observing-map-control[data-docked="true"] > :not(.observing-map-control-title) {
-    display: revert-layer;
-  }
-
-  .map-stage .mobile-map-panel-drawer .viewport-recommendation-panel.is-collapsed {
-    max-height: none !important;
-  }
-
-  .map-stage .mobile-map-panel-drawer .viewport-recommendation-panel.is-collapsed .viewport-recommendation-body {
-    display: block;
-  }
-
-  .map-stage .mobile-map-panel-drawer .viewport-recommendation-collapse {
-    display: none;
-  }
-
-  .map-stage .mobile-map-panel-drawer .viewport-recommendation-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .map-stage .mobile-map-panel-drawer .source-status-panel {
-    grid-template-columns: 1fr;
-  }
-
-  .map-stage .mobile-map-panel-drawer .cloud-control,
-  .map-stage .mobile-map-panel-drawer .observing-map-control,
-  .map-stage .mobile-map-panel-drawer .viewport-recommendation-panel {
-    box-shadow: none;
   }
 }
 

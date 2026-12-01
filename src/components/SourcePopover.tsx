@@ -40,6 +40,12 @@ export default function SourcePopover({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const dialog = dialogRef.current;
+    const backdrop = dialog?.parentElement;
+    const background = Array.from(document.body.children)
+      .filter((element): element is HTMLElement => element instanceof HTMLElement
+        && element !== backdrop && !["SCRIPT", "STYLE", "LINK"].includes(element.tagName))
+      .map((element) => ({ element, wasInert: element.hasAttribute("inert") }));
+    for (const { element } of background) element.setAttribute("inert", "");
     const focusable = () =>
       Array.from(
         dialog?.querySelectorAll<HTMLElement>(
@@ -97,6 +103,7 @@ export default function SourcePopover({
       window.clearTimeout(timer);
       dialog?.removeEventListener("keydown", onKeyDown, true);
       document.body.style.overflow = previousOverflow;
+      for (const { element, wasInert } of background) element.toggleAttribute("inert", wasInert);
       previousFocus?.focus();
     };
   }, [open, onClose]);

@@ -1,9 +1,12 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { Suspense } from "react";
 import { StoreProvider } from "@/lib/store";
+import { currentNightKey, initialForecastTime } from "@/lib/nighttime";
 import ProductStateBridge from "@/components/ProductStateBridge";
 import VisualViewportSize from "@/components/VisualViewportSize";
 import SiteFilingFooter from "@/components/SiteFilingFooter";
+import { MobileViewportProvider } from "@/hooks/useMobilePanelViewport";
 import "./globals.css";
 import "./theme-unified.css";
 import "@/components/workspace/workspace-shell.css";
@@ -17,6 +20,8 @@ import "./mobile-document-scroll.css";
 import "./mobile-map-first.css";
 
 const PUBLIC_SITE_URL = "https://photo.joviluma.com";
+
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   metadataBase: new URL(PUBLIC_SITE_URL),
@@ -59,23 +64,29 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   const initialNow = new Date().toISOString();
+  const now = new Date(initialNow);
+  const initialClock = { night: currentNightKey(now), forecastTime: initialForecastTime(now) };
+  const userAgent = (await headers()).get("user-agent") ?? "";
+  const initialMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent);
   return (
     <html lang="zh-CN" className="h-full">
       <body className="min-h-full antialiased">
-        <StoreProvider initialNow={initialNow}>
-          <VisualViewportSize />
-          <Suspense fallback={null}>
-            <ProductStateBridge />
-          </Suspense>
-          {children}
-          <SiteFilingFooter />
-        </StoreProvider>
+        <MobileViewportProvider initialMobile={initialMobile}>
+          <StoreProvider initialNow={initialNow} initialClock={initialClock}>
+            <VisualViewportSize />
+            <Suspense fallback={null}>
+              <ProductStateBridge />
+            </Suspense>
+            {children}
+            <SiteFilingFooter />
+          </StoreProvider>
+        </MobileViewportProvider>
       </body>
     </html>
   );

@@ -123,13 +123,15 @@ function normalizeResponse(
     body.metadata.stale ||
     body.locations.some((location) => location.metadata?.stale === true) ||
     dataAgeMs(body.metadata.fetchedAt) > FORECAST_FRESH_MS ||
+    (body.metadata.sourceFetchedAt !== undefined && dataAgeMs(body.metadata.sourceFetchedAt) > FORECAST_FRESH_MS) ||
     body.locations.some((location) => forecastAgeMs(location) > FORECAST_FRESH_MS);
   const metadata = {
     ...body.metadata,
     stale,
-    sourceFetchedAt: body.metadata.sourceFetchedAt ?? body.metadata.fetchedAt,
+    sourceFetchedAt: body.metadata.sourceFetchedAt === undefined ? body.metadata.fetchedAt : body.metadata.sourceFetchedAt,
     providerRunAt: body.metadata.providerRunAt ?? null,
   };
+  const batchSourceExplicitlyMissing = body.metadata.sourceFetchedAt === null;
   const locations = body.locations.map((location) => ({
     ...location,
     metadata: {
@@ -137,8 +139,11 @@ function normalizeResponse(
       ...(location.metadata ?? {}),
       model,
       stale: stale || location.metadata?.stale === true,
-      sourceFetchedAt:
-        location.metadata?.sourceFetchedAt ?? location.metadata?.fetchedAt ?? metadata.sourceFetchedAt,
+      sourceFetchedAt: location.metadata?.sourceFetchedAt !== undefined
+        ? location.metadata.sourceFetchedAt
+        : batchSourceExplicitlyMissing
+          ? metadata.sourceFetchedAt
+          : location.metadata?.fetchedAt ?? metadata.sourceFetchedAt,
       providerRunAt: location.providerRunAt ?? location.metadata?.providerRunAt ?? metadata.providerRunAt,
     },
   }));

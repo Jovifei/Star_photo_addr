@@ -48,6 +48,52 @@ test("desktop inspector lazily mounts inactive evidence panes", async ({
   await expect(page.getByRole("tabpanel", { name: "图层与偏好" })).toBeVisible();
 });
 
+test("server viewport hint keeps mobile sidebars out of the initial HTML", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const response = await page.goto("/");
+  const html = await response!.text();
+  const hasDesktopCandidates = await page.evaluate(html =>
+    !!new DOMParser().parseFromString(html, "text/html").querySelector(".workspace-input .candidate-leaderboard"), html);
+  const hasDesktopControls = await page.evaluate(html =>
+    !!new DOMParser().parseFromString(html, "text/html").querySelector('.workspace-input [aria-label="输入栏宽度"]'), html);
+  const hasDesktopInspector = await page.evaluate(html =>
+    !!new DOMParser().parseFromString(html, "text/html").querySelector(".workspace-inspector"), html);
+  expect(hasDesktopControls).toBe(testInfo.project.name === "desktop");
+  expect(hasDesktopInspector).toBe(testInfo.project.name === "desktop");
+  if (testInfo.project.name === "desktop") {
+    await expect(page.getByTestId("workspace-input").locator(".candidate-leaderboard")).toBeVisible();
+  } else {
+    expect(hasDesktopCandidates).toBe(false);
+  }
+  await expect(page.locator(".leaflet-container")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("initial delayed URL restoration preserves an opened inspector tab", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "桌面证据栏初始恢复");
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/forecast?")) requests.push(request.url());
+  });
+  await page.goto("/?overlay=forecast-cloud");
+  const settings = page.getByRole("tab", { name: "图层与偏好" });
+  await settings.click();
+  await expect(settings).toHaveAttribute("aria-selected", "true");
+
+  // Restore the incoming URL only after the user has opened the tab.
+  await page.evaluate(() => window.history.replaceState(null, "", "/?lat=30.026&lng=119.007&name=%E7%89%B5%E7%89%9B%E5%B2%97&model=gfs&overlay=forecast-cloud"));
+  await expect.poll(() => requests.some((value) => {
+    const url = new URL(value);
+    return url.searchParams.get("latitude") === "30.026" && url.searchParams.get("model") === "gfs";
+  })).toBe(true);
+  await expect(settings).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".cloud-channel-note:visible")).toContainText("GFS");
+
+  await page.evaluate(() => window.history.replaceState(null, "", "/?lat=30.2741&lng=120.1551&name=%E6%9D%AD%E5%B7%9E&model=gfs&overlay=forecast-cloud"));
+  await expect(page.getByRole("tab", { name: "地点详情" })).toHaveAttribute("aria-selected", "true");
+});
+
 test("desktop inspector arrow keys move selection and keyboard focus", async ({
   page,
 }, testInfo) => {
@@ -69,9 +115,17 @@ test("sampling a point updates summary without a covering overlay", async ({
 }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop", "桌面不再盖住地图");
   await page.goto("/?lat=30.4694&lng=119.5978&name=%E5%A4%A9%E8%8D%92%E5%9D%AA");
-  const summary = page.getByTestId("observation-reason-card");
+  const summary = page.getByTestId("workspace-inspector").getByTestId("observation-reason-card");
   await expect(summary).toBeVisible({ timeout: 20000 });
   await expect(summary).toContainText("天荒坪");
+  const summaries = page.locator(".decision-summary");
+  await expect(summaries.first()).toBeVisible();
+  const labels = await summaries.evaluateAll((nodes) => nodes.map((node) => ({
+    labelledBy: node.getAttribute("aria-labelledby"),
+    headingId: node.querySelector("h2")?.id ?? null,
+  })));
+  expect(labels.every(({ labelledBy, headingId }) => Boolean(labelledBy) && labelledBy === headingId)).toBe(true);
+  expect(new Set(labels.map(({ headingId }) => headingId)).size).toBe(labels.length);
   await expect(summary).not.toContainText("无主要安全门禁");
   await expect(page.locator(".detail-overlay-host.is-open")).toHaveCount(0);
   const overflow = await page.evaluate(
@@ -386,12 +440,32 @@ test("mobile full data sheet contains the hourly timeline without covering map c
   await expect(sheet).toHaveAttribute("data-level", "full");
   const timeline = sheet.locator(".cloud-timeline");
   await expect(timeline).toBeVisible();
-  const sheetBox = await sheet.boundingBox();
-  const timelineBox = await timeline.boundingBox();
+  await expect(timeline.getByRole("button", { name: /^(展开|收起)逐小时预报$/ })).toBeVisible();
+  await expect(page.locator(".leaflet-control-zoom")).toBeVisible();
+  await expect(page.getByTestId("mobile-map-panel-dock")).toBeVisible();
+  await sheet.evaluate(async element => {
+    await Promise.all(element.getAnimations({ subtree: true })
+      .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+      .map(animation => animation.finished.catch(() => {})));
+  });
+  const [sheetBox, timelineBox, ...controls] = await page.evaluate(() => {
+    const sheet = document.querySelector('[data-testid="mobile-data-sheet"]');
+    return [sheet, sheet?.querySelector(".cloud-timeline"), document.querySelector(".leaflet-control-zoom"),
+      document.querySelector('[data-testid="mobile-map-panel-dock"]')]
+      .map(element => element?.getBoundingClientRect().toJSON() ?? null);
+  });
   expect(sheetBox).not.toBeNull();
   expect(timelineBox).not.toBeNull();
   expect(timelineBox!.y).toBeGreaterThanOrEqual(sheetBox!.y);
   expect(timelineBox!.x).toBeGreaterThanOrEqual(sheetBox!.x);
+  expect(timelineBox!.x + timelineBox!.width).toBeLessThanOrEqual(sheetBox!.x + sheetBox!.width + 1);
+  expect(timelineBox!.y + timelineBox!.height).toBeLessThanOrEqual(sheetBox!.y + sheetBox!.height + 1);
+  for (const box of controls) {
+    expect(box).not.toBeNull();
+    const width = Math.min(box!.x + box!.width, sheetBox!.x + sheetBox!.width) - Math.max(box!.x, sheetBox!.x);
+    const height = Math.min(box!.y + box!.height, sheetBox!.y + sheetBox!.height) - Math.max(box!.y, sheetBox!.y);
+    expect(width <= 0 || height <= 0).toBe(true);
+  }
 });
 
 test("static night-light reference does not masquerade as an expanded hourly forecast", async ({

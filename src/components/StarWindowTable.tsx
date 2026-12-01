@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { useMemo, useState, useCallback } from "react";
 import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { cachedForecast, useStore } from "@/lib/store";
