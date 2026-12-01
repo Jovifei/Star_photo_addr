@@ -14,7 +14,7 @@ import DecisionSummary from "@/components/workspace/DecisionSummary";
 afterEach(cleanup);
 
 it("gives each simultaneously mounted decision summary its own title", () => {
-  render(createElement(Fragment, null, createElement(DecisionSummary, {}), createElement(DecisionSummary, {})));
+  render(createElement(Fragment, null, createElement(DecisionSummary, { evaluation: null }), createElement(DecisionSummary, { evaluation: null })));
   const summaries = screen.getAllByTestId("observation-reason-card");
   expect(summaries).toHaveLength(2);
   const titleIds = summaries.map((summary) => {

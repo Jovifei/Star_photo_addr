@@ -141,6 +141,7 @@ export default function NavTabs() {
         <Link
           key={tab.id}
           href={tab.href}
+          prefetch={false}
           className={`nav-tab${tab.active ? " active" : ""}`}
           aria-current={tab.active ? "page" : undefined}
           title={`${tab.label}：${tab.hint}`}

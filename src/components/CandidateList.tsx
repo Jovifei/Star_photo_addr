@@ -6,6 +6,7 @@ import { useMemo, useCallback } from "react";
 import { Sparkles, Trash2, RotateCcw, Cloud, CloudRain, Wind, Clock } from "lucide-react";
 import { cachedForecast, useStore } from "@/lib/store";
 import { useCandidateForecasts } from "@/hooks/useCandidateForecasts";
+import { useClientReady } from "@/hooks/useClientReady";
 import { projectCandidateNight, type NightMetricSummary } from "@/lib/candidateNightEvidence";
 import { statusMeta } from "@/lib/scoring";
 import { formatCalendarDate, formatNightLabel } from "@/lib/nighttime";
@@ -45,6 +46,7 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
   onPick: (candidate: CityCandidate) => void; onRemove?: (id: string) => void; onTrack?: (candidate: CityCandidate) => void;
 }) {
   const { state, selectNight, selectCatalogNight, setCandidates } = useStore();
+  const ready = useClientReady();
   const changeCatalogNight = selectCatalogNight ?? selectNight;
   const candidates = propCandidates ?? state.candidates;
   useCandidateForecasts(candidates);
@@ -100,7 +102,7 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
       <div className="candidate-date-tabs" role="tablist" aria-label="7天日期切换">
         {nightKeys.map((key, index) => {
           const { title, sub } = getDateTabLabel(key, index);
-          return <button key={key} type="button" role="tab" aria-selected={key === selectedNight} className={`candidate-date-tab ${key === selectedNight ? "candidate-date-tab--active" : ""}`} onClick={() => changeCatalogNight(key)} title={`${formatNightLabel(key, true)}；点击按该夜评分重排候选地点`}><span className="candidate-date-tab-title">{title}</span><span className="candidate-date-tab-sub">{sub}</span></button>;
+          return <button key={key} type="button" role="tab" disabled={!ready} aria-selected={key === selectedNight} className={`candidate-date-tab ${key === selectedNight ? "candidate-date-tab--active" : ""}`} onClick={() => changeCatalogNight(key)} title={`${formatNightLabel(key, true)}；点击按该夜评分重排候选地点`}><span className="candidate-date-tab-title">{title}</span><span className="candidate-date-tab-sub">{sub}</span></button>;
         })}
       </div>
       <div className="candidate-cards-container">

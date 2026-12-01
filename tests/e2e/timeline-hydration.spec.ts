@@ -78,3 +78,21 @@ test("desktop timeline exposes controls only when their first click can work", a
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
   } finally { release(); }
 });
+
+test("desktop candidate date tabs become available with their first working click", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "The desktop candidate tabs are rendered before scripts");
+  let release!: () => void;
+  const scripts = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/_next/static/**/*.js*", async (route) => { await scripts; await route.continue(); });
+  const tabs = page.getByRole("tablist", { name: "7天日期切换" }).getByRole("tab");
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(tabs).toHaveCount(7);
+    await expect(tabs.last()).toBeDisabled();
+    release();
+    await tabs.last().click();
+    await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  } finally {
+    release();
+  }
+});

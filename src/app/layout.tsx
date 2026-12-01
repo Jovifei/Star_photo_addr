@@ -18,6 +18,7 @@ import "./mobile-map-controls.css";
 import "./mobile-topic-detail.css";
 import "./mobile-document-scroll.css";
 import "./mobile-map-first.css";
+import "@/components/product-header.css";
 
 const PUBLIC_SITE_URL = "https://photo.joviluma.com";
 

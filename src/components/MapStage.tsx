@@ -5,7 +5,6 @@ import { useState, type ReactNode, type RefObject } from "react";
 import BasemapPreview from "@/components/BasemapPreview";
 import type { Map as LeafletMap } from "leaflet";
 import { useStore } from "@/lib/store";
-import { describeSamplePoint } from "@/lib/locationPresentation";
 import type { ViewportRecommendation } from "@/lib/viewportRecommendations";
 import MapSetup from "@/components/MapSetup";
 import CloudTimeline from "@/components/CloudTimeline";
@@ -77,12 +76,12 @@ export default function MapStage({
           mapRef={mapRef}
           onReady={onReady}
           onBasemapReady={() => setBasemapReady(true)}
-          onSample={(latitude, longitude) =>
+          onSample={(latitude, longitude, name) =>
             void sampleAt(
               latitude,
               longitude,
               undefined,
-              describeSamplePoint(latitude, longitude),
+              name,
             )
           }
           center={[initialMapView.latitude, initialMapView.longitude]}

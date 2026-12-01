@@ -5,10 +5,8 @@ import "./deferred-panels.css";
 import { useMemo } from "react";
 import dynamic from "next/dynamic";
 import ObservationDetails from "@/components/ObservationDetails";
-import StarWindowTable from "@/components/StarWindowTable";
 import DecisionSummary from "@/components/workspace/DecisionSummary";
 import ForecastAvailability from "@/components/workspace/ForecastAvailability";
-import HourlyForecastMatrix from "@/components/HourlyForecastMatrix";
 import { useStore } from "@/lib/store";
 import { nightAstronomyFacts } from "@/lib/nightAstronomyFacts";
 import { evaluateNight } from "@/lib/scoring";
@@ -16,6 +14,8 @@ import { sameLocationIdentity } from "@/lib/locationIdentity";
 import type { InspectorTabId } from "@/components/workspace/ContextInspector";
 
 const LocationDetailCharts = dynamic(() => import("@/components/LocationDetailCharts"));
+const HourlyForecastMatrix = dynamic(() => import("@/components/HourlyForecastMatrix"));
+const StarWindowTable = dynamic(() => import("@/components/StarWindowTable"));
 
 export default function TonightEvidence({
   onJumpToEvidence,
@@ -67,11 +67,11 @@ export default function TonightEvidence({
     />
   ) : null;
 
-  if (compact) return <><DecisionSummary restoringLocationName={restoringLocationName} /><ForecastAvailability />{observationDetails}</>;
+  if (compact) return <><DecisionSummary evaluation={evaluation} restoringLocationName={restoringLocationName} /><ForecastAvailability />{observationDetails}</>;
 
   return (
     <>
-      <DecisionSummary onJumpToEvidence={onJumpToEvidence} restoringLocationName={restoringLocationName} />
+      <DecisionSummary evaluation={evaluation} onJumpToEvidence={onJumpToEvidence} restoringLocationName={restoringLocationName} />
       <ForecastAvailability />
       {observationDetails}
       {evaluation && evaluation.hours && evaluation.hours.length > 0 && state.selectedLocation ? (

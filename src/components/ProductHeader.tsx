@@ -4,7 +4,6 @@ import { Suspense, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import NavTabs, { NavTabsFallback } from "@/components/NavTabs";
 import { APP_VERSION_LABEL } from "@/lib/appVersion";
-import "./product-header.css";
 
 const ChangelogModal = dynamic(() => import("@/components/ChangelogModal"));
 

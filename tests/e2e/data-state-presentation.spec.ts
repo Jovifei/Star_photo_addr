@@ -288,14 +288,14 @@ test("candidate batch recovers once after transient failure without manual refre
   await page.clock.install();
   let attempts = 0;
   let firstFailureTime = 0;
+  const isCandidateBatch = (url: URL) => url.pathname === "/api/forecast" &&
+    url.searchParams.get("model") === "best_match" && url.searchParams.get("days") === "14" &&
+    (url.searchParams.get("latitude") ?? "").split(",").filter(Boolean).length > 1;
   let releaseFailure!: () => void;
   const firstFailureGate = new Promise<void>((resolve) => { releaseFailure = resolve; });
   await page.route("**/api/forecast?**", async route => {
     const url = new URL(route.request().url());
-    const latitudes = (url.searchParams.get("latitude") ?? "").split(",").filter(Boolean);
-    if (url.searchParams.get("model") !== "best_match" || url.searchParams.get("days") !== "14" || latitudes.length < 2) {
-      return route.fallback();
-    }
+    if (!isCandidateBatch(url)) return route.fallback();
     attempts += 1;
     expect(url.searchParams.has("refresh")).toBe(false);
     if (attempts === 1) {
@@ -311,13 +311,71 @@ test("candidate batch recovers once after transient failure without manual refre
   await page.goto(selectedUrl);
   if (info.project.name === "mobile") await expandMobileDataSheet(page);
   await expect(page.locator(".star-window-table")).toBeVisible();
+  const failureResponse = page.waitForResponse((response) => response.status() === 503 && isCandidateBatch(new URL(response.url())));
   releaseFailure();
-  await expect(page.getByTestId("candidate-forecast-request-status")).toContainText("天气服务暂时不可用");
+  await failureResponse;
+  const status = page.getByTestId("candidate-forecast-request-status");
+  // Give React animation frames even while the recovery clock is paused.
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return (await status.allTextContents()).join(" ");
+  }).toContain("天气服务暂时不可用");
   // The response and recovery timer share the frozen failure instant.
   await page.clock.pauseAt(new Date(firstFailureTime + 59_000));
   expect(attempts).toBe(1);
   await page.clock.fastForward(3_000);
   await expect.poll(()=>attempts).toBe(2);
-  await expect(page.getByTestId("candidate-forecast-request-status")).toHaveCount(0);
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return status.count();
+  }).toBe(0);
   await expect(page.locator(".star-window-table .cell-score").first()).toHaveText(/^\d+$/);
+});
+
+test("mobile waits until the candidate panel opens before loading candidate forecasts", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "mobile data sheet owns the candidate comparison");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const candidateBatches: Array<{ model: string; count: number }> = [];
+
+  await page.route("**/api/forecast?**", async (route) => {
+    const url = new URL(route.request().url());
+    const latitudes = (url.searchParams.get("latitude") ?? "").split(",").filter(Boolean);
+    const longitudes = (url.searchParams.get("longitude") ?? "").split(",").filter(Boolean);
+    const model = url.searchParams.get("model") ?? "best_match";
+    if (model === "best_match" && latitudes.length > 1) {
+      candidateBatches.push({ model, count: latitudes.length });
+    }
+    const locations = buildNormalizedForecasts(fixture, latitudes, longitudes, 14, model);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ locations, metadata: locations[0]?.metadata }),
+    });
+  });
+
+  const selectedForecast = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/forecast"
+      && Math.abs(Number(url.searchParams.get("latitude")) - 30.1755988) < 0.000001
+      && Number(url.searchParams.get("longitude")) === 118.899697
+      && url.searchParams.get("model") === "gfs"
+      && response.status() === 200;
+  });
+
+  await page.goto("/?lat=30.1755988&lng=118.899697&name=太子尖&model=gfs");
+  await selectedForecast;
+  const sheet = page.getByTestId("mobile-data-sheet");
+  await expect(sheet).toHaveAttribute("data-level", "peek");
+  await expect(sheet).toHaveAttribute("aria-label", "太子尖数据面板");
+  await expect(page.getByTestId("home-context-strip")).toHaveAttribute("data-model", "GFS");
+  await expect(page.getByTestId("home-context-strip")).toHaveAttribute("data-updated-at", /.+/);
+  await expect(page.locator(".map-canvas.leaflet-container")).toBeVisible();
+  expect(candidateBatches).toEqual([]);
+
+  await expandMobileDataSheet(page);
+  await expect.poll(() => candidateBatches).toEqual([{ model: "best_match", count: 17 }]);
+  const candidates = sheet.locator(".mobile-sheet-candidates");
+  await expect(candidates.locator(".candidate-card")).toHaveCount(17);
+  await expect(candidates.getByTestId("candidate-provenance").first()).toContainText("最佳匹配");
+  await expect.poll(async () => candidates.locator(".candidate-score-number strong").first().textContent()).toMatch(/^\d+$/);
 });
