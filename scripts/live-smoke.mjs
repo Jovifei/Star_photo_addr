@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import { fetchWithRetry } from "./live-smoke-fetch.mjs";
+
 /**
  * Direct upstream smoke test used before deployment and in CI.
  *
@@ -46,50 +48,6 @@ const MODELS = {
   gfs: "gfs_seamless",
   aifs: "ecmwf_aifs025_single",
 };
-
-async function fetchWithRetry(url, options = {}, attempts = 4) {
-  let lastError;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25_000);
-    let rateLimited = false;
-    try {
-      const response = await fetch(url, {
-        ...options,
-        signal: controller.signal,
-        cache: "no-store",
-        headers: {
-          Accept: "application/json,application/xml,text/xml,image/*,*/*;q=0.8",
-          "User-Agent": "star-weather-planner-live-smoke/0.3.1",
-          ...(options.headers ?? {}),
-        },
-      });
-      if (!response.ok) {
-        rateLimited = response.status === 429;
-        const detail = await response.text().catch(() => "");
-        if (rateLimited) throw Object.assign(new Error("HTTP 429; supplier cooldown: Retry-After=" + (response.headers.get("Retry-After") ?? "unknown") + "; no automatic retry"), { rateLimited: true });
-        throw new Error(
-          `HTTP ${response.status}${detail ? ` · ${detail.slice(0, 180)}` : ""}`,
-        );
-      }
-      return response;
-    } catch (error) {
-      lastError = error;
-      if (error?.rateLimited) throw error;
-      if (attempt < attempts) {
-        await new Promise((resolve) =>
-          setTimeout(
-            resolve,
-            (rateLimited ? 2_000 : 500) * 2 ** (attempt - 1),
-          ),
-        );
-      }
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error("request failed");
-}
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -288,7 +246,12 @@ async function probeLightPollution() {
 
 const required = [];
 for (const [name, model] of Object.entries(MODELS)) {
-  required.push(await probeForecastModel(name, model));
+  try {
+    required.push(await probeForecastModel(name, model));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Open-Meteo forecast (${name}): ${detail}`, { cause: error });
+  }
 }
 required.push(await probePressure());
 required.push(await probeGeocode());
