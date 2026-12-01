@@ -94,10 +94,9 @@ export default function CloudCanvasOverlay({
     const rows = data.rows ?? 5;
     const cols = data.cols ?? 6;
     const time = activeTime ?? ti;
-    const layerValues = getValuesAtTime(data, time, activeEpoch);
     const values = mode === "total"
       ? getCloudCoverAtTime(data, time, activeEpoch)
-      : layerValues[mode];
+      : getValuesAtTime(data, time, activeEpoch)[mode];
 
     const validSamples = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
     if (validSamples.length < 2 || maxX <= minX || maxY <= minY) {
@@ -106,22 +105,24 @@ export default function CloudCanvasOverlay({
     }
     updateRenderStatus(null);
 
+    const spanX = Math.max(1, maxX - minX);
+    const spanY = Math.max(1, maxY - minY);
+    const [red, green, blue] = mode === "high"
+      ? [121, 207, 226]
+      : mode === "mid"
+        ? [212, 178, 115]
+        : mode === "low"
+          ? [169, 155, 247]
+          : [190, 213, 222];
     const pixels = ctx.createImageData(canvas.width, canvas.height);
     for (let py = 0; py < canvas.height; py += 1) {
+      const v = ((py + 0.5 - minY) / spanY) * (rows - 1);
       for (let px = 0; px < canvas.width; px += 1) {
-        const u = ((px + 0.5 - minX) / Math.max(1, maxX - minX)) * (cols - 1);
-        const v = ((py + 0.5 - minY) / Math.max(1, maxY - minY)) * (rows - 1);
+        const u = ((px + 0.5 - minX) / spanX) * (cols - 1);
         const value = bilinearInterpolate(u, v, values, rows, cols);
         if (value == null || value < 5) continue;
         const normalized = Math.max(0, Math.min(100, value)) / 100;
         const alpha = Math.min(0.68, Math.max(0.08, (normalized - 0.03) * 0.64));
-        const [red, green, blue] = mode === "high"
-          ? [121, 207, 226]
-          : mode === "mid"
-            ? [212, 178, 115]
-            : mode === "low"
-              ? [169, 155, 247]
-              : [190, 213, 222];
         const offset = (py * canvas.width + px) * 4;
         pixels.data[offset] = red;
         pixels.data[offset + 1] = green;
@@ -131,12 +132,12 @@ export default function CloudCanvasOverlay({
     }
     ctx.putImageData(pixels, 0, 0);
 
-    const weather = getWeatherValuesAtTime(data, time, activeEpoch);
-    if (rainEnabled) {
+    const weather = rainEnabled || windEnabled ? getWeatherValuesAtTime(data, time, activeEpoch) : null;
+    if (rainEnabled && weather) {
       for (let py = 0; py < canvas.height; py += 2) {
+        const v = ((py + 0.5 - minY) / spanY) * (rows - 1);
         for (let px = 0; px < canvas.width; px += 2) {
-          const u = ((px + 0.5 - minX) / Math.max(1, maxX - minX)) * (cols - 1);
-          const v = ((py + 0.5 - minY) / Math.max(1, maxY - minY)) * (rows - 1);
+          const u = ((px + 0.5 - minX) / spanX) * (cols - 1);
           const rain = bilinearInterpolate(u, v, weather.precipitation, rows, cols);
           if (rain == null || rain < 0.1) continue;
           const intensity = Math.max(0, Math.min(1, rain / 5));
@@ -147,7 +148,7 @@ export default function CloudCanvasOverlay({
       }
     }
 
-    if (windEnabled) {
+    if (windEnabled && weather) {
       ctx.save();
       ctx.strokeStyle = "rgba(232, 246, 246, .72)";
       ctx.fillStyle = "rgba(232, 246, 246, .72)";

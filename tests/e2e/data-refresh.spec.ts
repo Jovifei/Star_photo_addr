@@ -1,5 +1,6 @@
 import { expect, test } from "./offline-test.js";
 import { openMobileMapPanel } from "./mobile-map-panel.js";
+import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 
 function hourlyTimes(): string[] {
   const date = new Intl.DateTimeFormat("en-CA", {
@@ -108,7 +109,7 @@ const healthySources = {
 
 test("manual refresh bypasses application caches for weather, health and site scores", async ({
   page,
-}) => {
+}, info) => {
   let forcedForecastRequests = 0;
   let forcedHealthRequests = 0;
   let forcedSnapshotRequests = 0;
@@ -186,7 +187,11 @@ test("manual refresh bypasses application caches for weather, health and site sc
     "/?lat=30.2741&lng=120.1551&name=%E6%9D%AD%E5%B7%9E%E6%B5%8B%E8%AF%95%E7%82%B9&" +
       "model=gfs&view=combined&overlay=forecast-cloud",
   );
-  await expect(page.getByTestId("observation-reason-card")).toBeVisible();
+  const mobile = info.project.name === "mobile";
+  if (mobile) await expandMobileDataSheet(page);
+  const evidence = page.getByTestId(mobile ? "mobile-data-sheet" : "workspace-inspector");
+  await expect(evidence.getByTestId("observation-reason-card")).toBeVisible();
+  if (mobile) await evidence.getByRole("separator", { name: "拖动调整数据面板高度" }).press("Escape");
   await openMobileMapPanel(page, "cloud");
   await expect(page.getByText("天气 / Open-Meteo")).toBeVisible();
 

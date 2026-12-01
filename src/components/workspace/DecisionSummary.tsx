@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { useStore } from "@/lib/store";
 import { evaluateNight } from "@/lib/scoring";
-import { forecastTrustIssue, missingNightInputs } from "@/lib/forecastIntegrity";
+import { forecastSourceFetchedAt, forecastTrustIssue, missingNightInputs } from "@/lib/forecastIntegrity";
 import { isInNight } from "@/lib/nighttime";
 import { buildDecisionSummary } from "@/lib/decisionSummary";
 import { presentRecommendationEligibility, presentSelectedData } from "@/lib/dataPresentation";
@@ -11,9 +11,12 @@ import type { InspectorTabId } from "@/components/workspace/ContextInspector";
 
 export default function DecisionSummary({
   onJumpToEvidence,
+  restoringLocationName,
 }: {
   onJumpToEvidence?: (tab: InspectorTabId) => void;
+  restoringLocationName?: string | null;
 }) {
+  const titleId = useId();
   const { state } = useStore();
   const leadIndex = Math.max(0, state.nightKeys.indexOf(state.selectedNight));
   const evaluation = useMemo(() => {
@@ -47,6 +50,7 @@ export default function DecisionSummary({
   }, [forecast, forecastIssue, state.forecastAvailability.error, state.selectedNight]);
   const model = buildDecisionSummary({
     location: state.selectedLocation,
+    restoringLocationName,
     evaluation,
     loading: state.loading,
     unavailableReason,
@@ -59,8 +63,8 @@ export default function DecisionSummary({
   });
   const selectedForecastTime = state.cloudState.activeForecastTime;
   const selectedDataState = presentSelectedData({
-    hasLocation: Boolean(state.selectedLocation),
-    loading: state.loading,
+    hasLocation: Boolean(state.selectedLocation || restoringLocationName),
+    loading: state.loading || Boolean(restoringLocationName && !state.selectedLocation),
     hasForecast: Boolean(rawForecast),
     availabilityError: state.forecastAvailability.error,
     staleInUse: state.forecastAvailability.staleInUse,
@@ -68,8 +72,8 @@ export default function DecisionSummary({
     hasEvaluation: Boolean(evaluation),
   });
   const recommendationState = presentRecommendationEligibility({
-    hasLocation: Boolean(state.selectedLocation),
-    loading: state.loading,
+    hasLocation: Boolean(state.selectedLocation || restoringLocationName),
+    loading: state.loading || Boolean(restoringLocationName && !state.selectedLocation),
     hasForecast: Boolean(forecast),
     hasEvaluation: Boolean(evaluation),
     forecastIssue,
@@ -83,10 +87,10 @@ export default function DecisionSummary({
     <section
       className="decision-summary"
       data-testid="observation-reason-card"
-      aria-labelledby="decision-summary-title"
+      aria-labelledby={titleId}
     >
       <p className="panel-kicker">今晚判断</p>
-      <h2 id="decision-summary-title">{model.locationName ?? "选择一个地点"}</h2>
+      <h2 id={titleId}>{model.locationName ?? "选择一个地点"}</h2>
       <p className={`status-pill ${model.gradeTone}`}>{model.gradeLabel}</p>
       <dl>
         <div>
@@ -95,7 +99,7 @@ export default function DecisionSummary({
         </div>
         <div>
           <dt>{model.riskTitle}</dt>
-          <dd>{model.riskText}</dd>
+          <dd className="decision-risk-text">{model.riskText}</dd>
         </div>
         <div>
           <dt>更新时间</dt>
@@ -124,7 +128,7 @@ export default function DecisionSummary({
             <div><dt>模型网格</dt><dd>{forecast.modelLatitude.toFixed(3)},{forecast.modelLongitude.toFixed(3)}</dd></div>
             <div><dt>海拔及来源</dt><dd>{forecast.modelElevation.toFixed(0)}m · {forecast.elevationSource === "provider-dem" ? "供应商 DEM" : forecast.elevationSource ?? "未知来源"}</dd></div>
             <div><dt>距机位</dt><dd>{forecast.modelDistanceKm == null ? "—" : `${forecast.modelDistanceKm.toFixed(1)}km`}</dd></div>
-            <div><dt>原始抓取</dt><dd>{forecast.metadata?.sourceFetchedAt ?? forecast.fetchedAt}</dd></div>
+            <div><dt>原始抓取</dt><dd>{forecastSourceFetchedAt(forecast) ?? "未提供"}</dd></div>
             <div><dt>模型运行</dt><dd>{forecast.providerRunAt ?? forecast.metadata?.providerRunAt ?? "供应商未提供"}</dd></div>
           </dl>
         </details>

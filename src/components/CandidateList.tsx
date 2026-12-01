@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { useMemo, useCallback } from "react";
 import { Sparkles, Trash2, RotateCcw, Cloud, CloudRain, Wind, Clock } from "lucide-react";
 import { cachedForecast, useStore } from "@/lib/store";
@@ -90,7 +92,7 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
       <div className="candidate-leaderboard-header">
         <div className="candidate-leaderboard-title-group">
           <div className="candidate-leaderboard-kicker"><Sparkles size={13} className="sparkle-icon" /><span>候选对比 · 7天窗口预报</span></div>
-          <h3 className="candidate-leaderboard-title">整晚窗口预报对比</h3>
+          <h2 className="candidate-leaderboard-title">整晚窗口预报对比</h2>
         </div>
         <span className="candidate-count-badge">{hasCandidates ? `${sortedCandidates.length} 个候选地点` : "无数据"}</span>
       </div>
@@ -108,11 +110,13 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
         </div> : sortedCandidates.map(({ candidate, currentNight, nights }, index) => {
           const rank = index + 1;
           const rankClass = currentNight.score === null ? "rank-badge--default" : rank === 1 ? "rank-badge--gold" : rank === 2 ? "rank-badge--silver" : rank === 3 ? "rank-badge--bronze" : "rank-badge--default";
+          const rankLabel = currentNight.score === null ? "—" : `#${rank}`;
+          const locationLabel = `${candidate.province || "未知"}${candidate.elevation != null ? ` · ${candidate.elevation}m` : ""}`;
           return <div key={candidate.id} className={`candidate-card ${activeId === candidate.id ? "candidate-card--active" : ""}`} onClick={() => onPick(candidate)} role="group" aria-label={`${candidate.name} 候选预报`}>
             <div className="candidate-card-top">
-              <button type="button" className="candidate-card-identity" aria-label={`选择候选地点 ${candidate.name}`} aria-pressed={activeId === candidate.id} onClick={(event) => { event.stopPropagation(); onPick(candidate); }}>
-                <span className={`candidate-rank-badge ${rankClass}`}>{currentNight.score === null ? "—" : `#${rank}`}</span>
-                <span className="candidate-name-box"><span className="candidate-name">{candidate.name}</span><span className="candidate-meta">{candidate.province || "未知"}{candidate.elevation != null ? ` · ${candidate.elevation}m` : ""}</span></span>
+              <button type="button" className="candidate-card-identity" aria-label={`选择候选地点 ${rankLabel} ${candidate.name} ${locationLabel}`} aria-pressed={activeId === candidate.id} onClick={(event) => { event.stopPropagation(); onPick(candidate); }}>
+                <span className={`candidate-rank-badge ${rankClass}`}>{rankLabel}</span>
+                <span className="candidate-name-box"><span className="candidate-name">{candidate.name}</span><span className="candidate-meta">{locationLabel}</span></span>
               </button>
               <div className="candidate-card-score-box" title={currentNight.windowLabel}>
                 <div className="candidate-score-number"><strong>{currentNight.score ?? "—"}</strong>{currentNight.score !== null && <small>分</small>}</div>

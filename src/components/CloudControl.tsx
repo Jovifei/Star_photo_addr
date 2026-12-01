@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { resolveWallHour } from "@/lib/absoluteForecastTime";
 import { Cloud, RefreshCw } from "lucide-react";
 import {
@@ -11,6 +13,7 @@ import {
 } from "react";
 import { useStore } from "@/lib/store";
 import { missingScoringHour } from "@/lib/forecastPolicy";
+import { forecastSourceFetchedAt } from "@/lib/forecastIntegrity";
 import ForecastAvailability from "@/components/workspace/ForecastAvailability";
 import {
   getCloudCoverAtTime,
@@ -223,7 +226,7 @@ export default function CloudControl() {
     : null;
   const activeScoringMissing = missingScoringHour(activeForecastHour);
   const rawFetchedAt = activeForecast
-    ? activeForecast.metadata?.sourceFetchedAt ?? activeForecast.fetchedAt ?? null
+    ? forecastSourceFetchedAt(activeForecast)
     : cloudGrid?.sourceFetchedAt ?? null;
   const activeStale = activeForecast
     ? Boolean(activeForecast.metadata?.stale)

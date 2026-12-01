@@ -91,9 +91,7 @@ body {
 }
 
 .source-button,
-.map-view-actions > button,
-.cloud-layer-toggles button,
-.cloud-night-tabs button {
+.map-view-actions > button {
   min-height: var(--control-height);
   border-radius: var(--radius-control);
   transition:
@@ -112,9 +110,7 @@ body {
 }
 
 .source-button:hover,
-.map-view-actions > button:hover,
-.cloud-layer-toggles button:hover,
-.cloud-night-tabs button:hover {
+.map-view-actions > button:hover {
   border-color: var(--surface-border-strong);
   background-color: rgba(121, 207, 226, 0.08);
   color: var(--observation-strong);
@@ -134,123 +130,22 @@ body {
   border-color: var(--surface-border);
 }
 
-.side-panel,
-.cloud-control,
-.observing-map-control,
 .popover {
   background:
     linear-gradient(180deg, rgba(8, 27, 36, 0.96), rgba(4, 15, 22, 0.94));
   box-shadow: var(--shadow-panel);
 }
 
-.cloud-timeline {
-  background:
-    linear-gradient(180deg, rgba(7, 24, 33, 0.96), rgba(3, 12, 18, 0.98));
-  box-shadow: 0 -16px 44px rgba(0, 0, 0, 0.24);
-}
-
-.panel-kicker,
-.cloud-control-head b,
-.observing-map-control-title,
-.source-status-title {
+.panel-kicker {
   color: var(--moonlight);
   letter-spacing: 0.12em;
 }
 
 /* Hourly matrix: remove the legacy indigo dashboard palette --------------------- */
-.hourly-matrix {
-  border-color: var(--surface-border-strong);
-  background: linear-gradient(180deg, rgba(8, 26, 35, 0.96), rgba(4, 15, 22, 0.96));
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
-}
-
-.hourly-matrix-head h3,
-.hourly-matrix-time,
-.hourly-matrix td button {
-  color: var(--text);
-}
-
-.hourly-matrix-status {
-  color: var(--moonlight);
-}
-
-.hourly-matrix th,
-.hourly-matrix td {
-  border-right-color: var(--surface-border);
-  border-bottom-color: var(--surface-border);
-}
-
-.hourly-matrix thead th,
-.hourly-matrix thead th:first-child {
-  background: #0b222c;
-  color: var(--observation-strong);
-}
-
-.hourly-matrix tbody th {
-  background: #071821;
-  color: #dbe9eb;
-}
-
-.hourly-matrix th small,
-.hourly-matrix tbody th small,
-.hourly-matrix-time small,
-.hourly-matrix-legend {
-  color: var(--muted);
-}
-
-.hourly-matrix th.selected,
-.hourly-matrix td.selected {
-  box-shadow: inset 0 0 0 2px var(--observation);
-}
-
-.hourly-matrix td button:hover,
-.hourly-matrix td button:focus-visible,
-.hourly-matrix-time:hover,
-.hourly-matrix-time:focus-visible {
-  background: var(--surface-highlight);
-}
-
-.hourly-matrix td.cloud {
-  background: linear-gradient(90deg, rgba(121, 207, 226, 0.06), rgba(121, 207, 226, 0.12));
-}
-
-.hourly-matrix td.cloud::before,
-.legend-swatch.cloud {
-  background: var(--observation);
-}
-
-.hourly-matrix td.temperature::before,
-.legend-swatch.temperature {
-  background: var(--moonlight);
-}
-
-.hourly-matrix td.precipitation::before,
-.legend-swatch.precipitation {
-  background: var(--danger-soft);
-}
-
-.cloud-night-tabs button {
-  border-color: var(--surface-border);
-  color: var(--muted);
-  background: rgba(7, 24, 33, 0.82);
-}
-
-.cloud-night-tabs button.active,
-.cloud-night-tabs button:hover {
-  border-color: var(--observation);
-  color: var(--observation-strong);
-  background: var(--surface-highlight);
-}
-
-.cloud-summary-card span,
-.source-status-panel {
-  background: rgba(4, 16, 23, 0.56);
-}
 
 /* Form and modal consistency ----------------------------------------------------- */
 .popover-backdrop,
-.modal-backdrop,
-.drawer-backdrop {
+.modal-backdrop {
   backdrop-filter: blur(8px);
 }
 
@@ -268,14 +163,9 @@ body {
 }
 
 /* Status semantics: cyan = usable/active, amber = caution, red = blocker. */
-.source-dot,
 .freshness-dot,
 .event-status .live-dot {
   background: var(--observation);
-}
-
-.source-dot.unconfigured {
-  background: var(--moonlight);
 }
 
 /* Responsive top navigation ------------------------------------------------------ */
@@ -284,7 +174,6 @@ body {
     gap: 10px;
   }
 
-  .brand-block span,
   .event-status span {
     display: none;
   }
@@ -300,11 +189,6 @@ body {
     padding: 8px 10px;
   }
 
-  .brand-block {
-    flex: 0 0 auto;
-  }
-
-  .brand-block > div:last-child,
   .event-status {
     display: none;
   }
@@ -352,9 +236,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .nav-tab,
   .source-button,
-  .map-view-actions > button,
-  .cloud-layer-toggles button,
-  .cloud-night-tabs button {
+  .map-view-actions > button {
     transition: none;
   }
 }

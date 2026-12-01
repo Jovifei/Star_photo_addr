@@ -1,13 +1,18 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { ReactNode, RefObject } from "react";
+import { useState, type ReactNode, type RefObject } from "react";
+import BasemapPreview from "@/components/BasemapPreview";
 import type { Map as LeafletMap } from "leaflet";
 import { useStore } from "@/lib/store";
 import { describeSamplePoint } from "@/lib/locationPresentation";
 import type { ViewportRecommendation } from "@/lib/viewportRecommendations";
 import MapSetup from "@/components/MapSetup";
 import CloudTimeline from "@/components/CloudTimeline";
+import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
+import { useClientReady } from "@/hooks/useClientReady";
+import { isForecastModel } from "@/lib/forecastPolicy";
+import { readProductLinkContext } from "@/lib/productRoutes";
 
 const MapCanvas = dynamic(() => import("@/components/MapCanvas"), {
   ssr: false,
@@ -23,6 +28,7 @@ const ResponsiveMapControls = dynamic(
 );
 
 export default function MapStage({
+  initialSearch,
   mapRef,
   ready,
   onReady,
@@ -31,6 +37,7 @@ export default function MapStage({
   summaryPane = null,
   viewportOverlay = null,
 }: {
+  initialSearch: string;
   mapRef: RefObject<LeafletMap | null>;
   ready: boolean;
   onReady: () => void;
@@ -40,14 +47,36 @@ export default function MapStage({
   /** Workspace-owned floating control pinned over the map (e.g. B1–B4 filter). */
   viewportOverlay?: ReactNode;
 }) {
-  const { sampleAt } = useStore();
+  const mobile = useMobilePanelViewport();
+  const { state, sampleAt } = useStore();
+  const clientReady = useClientReady();
+  const [mapAllowed, setMapAllowed] = useState(false);
+  if (clientReady && !mapAllowed) {
+    const requested = new URLSearchParams(window.location.search).get("model");
+    if (!isForecastModel(requested) || state.cloudState.model === requested) setMapAllowed(true);
+  }
+  const [basemapReady, setBasemapReady] = useState(false);
+  const [initialMapView] = useState(() => {
+    const point = readProductLinkContext(new URLSearchParams(initialSearch)).identity;
+    return point ? { latitude: point.latitude, longitude: point.longitude, zoom: 8 }
+      : { latitude: 35.5, longitude: 104.5, zoom: 4 };
+  });
+  const [initialWorkspace] = useState<"sites" | "tonight">(() => new URLSearchParams(initialSearch).get("panel") === "sites" ? "sites" : "tonight");
+  const [initialTimelineSelection] = useState(() => {
+    const params = new URLSearchParams(initialSearch);
+    const view = params.get("view");
+    const nightLights = view === "light-pollution" ||
+      (view !== "combined" && view !== "satellite" && params.get("overlay") === "night-lights");
+    return initialMapView.zoom === 8 && !nightLights;
+  });
 
   return (
     <section className="map-stage">
       <div className="map-viewport">
-        <MapCanvas
+        {mapAllowed ? <MapCanvas
           mapRef={mapRef}
           onReady={onReady}
+          onBasemapReady={() => setBasemapReady(true)}
           onSample={(latitude, longitude) =>
             void sampleAt(
               latitude,
@@ -56,8 +85,8 @@ export default function MapStage({
               describeSamplePoint(latitude, longitude),
             )
           }
-          center={[35.5, 104.5]}
-          zoom={4}
+          center={[initialMapView.latitude, initialMapView.longitude]}
+          zoom={initialMapView.zoom}
           layers={{
             viirs: true,
             cloud: true,
@@ -68,7 +97,8 @@ export default function MapStage({
           <ViewportRecommendationMarkers
             recommendations={viewportRecommendations}
           />
-        </MapCanvas>
+        </MapCanvas> : <div className="map-canvas" />}
+        <BasemapPreview {...initialMapView} ready={basemapReady} />
         {viewportOverlay}
         <ResponsiveMapControls
           variant="canvas"
@@ -79,7 +109,7 @@ export default function MapStage({
         />
         <MapSetup hidden={ready} />
       </div>
-      <CloudTimeline />
+      <CloudTimeline hidden={mobile} initiallySelected={initialTimelineSelection} initialWorkspace={initialWorkspace} />
     </section>
   );
 }

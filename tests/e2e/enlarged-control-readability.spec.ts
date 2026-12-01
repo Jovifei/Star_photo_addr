@@ -26,6 +26,8 @@ test.beforeEach(async ({ page }, info) => {
 async function openForecast(page: Page) {
   await page.goto(startUrl);
   await expect(page.getByTestId("home-context-strip")).toHaveAttribute("data-updated-at", /\d{4}-/);
+  await expect(page.getByTestId("mobile-data-sheet").locator(".mobile-data-sheet-location")).toHaveText("release-audit");
+  await expect(page.locator(".leaflet-container[data-map-center]").first()).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
 }
 
@@ -374,9 +376,10 @@ for (const multiplier of [1, 2]) {
     }
   });
 
-  test(`${multiplier * 100}% desktop forecast controls retain full time and nonoverlapping groups`, async ({ page }, info) => {
+  for (const width of [1440, 1920]) test(`${width}px ${multiplier * 100}% desktop forecast controls retain full time and nonoverlapping groups`, async ({ page }, info) => {
     test.skip(info.project.name !== "desktop", "Desktop control layout is separate from the mobile full-sheet layout");
     const evidence: Evidence = [];
+    await page.setViewportSize({ width, height: 1000 });
     await openForecast(page);
     const timeline = page.locator(".workspace-canvas .cloud-timeline");
     await expect(timeline).toBeVisible();
@@ -414,7 +417,16 @@ for (const multiplier of [1, 2]) {
         { label: "track", locator: track },
         { label: "range", locator: range },
         { label: "current", locator: current },
+        { label: "toggle", locator: toggle },
       ], timeline.locator(".cloud-timeline-bar"), "forecast control bar", evidence);
+      const labels = track.locator(".cloud-track-seg-label");
+      expect(await labels.count()).toBeGreaterThan(1);
+      for (const label of [labels.first(), labels.last()]) {
+        await label.scrollIntoViewIfNeeded();
+        await checkGroups([{ label: "date", locator: label }, { label: "toggle", locator: toggle }], timeline.locator(".cloud-timeline-bar"), "date and toggle", evidence);
+        await label.click();
+        await expect(label.locator("..").locator(".cloud-tick").first()).toHaveAttribute("aria-pressed", "true");
+      }
       await capture(page, info, `forecast-${state}-${multiplier * 100}`, evidence);
     };
     await inspectToolbar("expanded-initial");
@@ -433,6 +445,9 @@ for (const multiplier of [1, 2]) {
       const ticks = track.locator(".cloud-tick");
       const tick = endpoint === "first" ? ticks.first() : ticks.last();
       await tick.scrollIntoViewIfNeeded();
+      const tickBox = await tick.boundingBox();
+      expect(tickBox!.width).toBeGreaterThanOrEqual(24);
+      expect(tickBox!.height).toBeGreaterThanOrEqual(24);
       await checkGroups([{ label: `${endpoint} tick`, locator: tick }], track, "locally scrollable track", evidence);
       const visibleLabel = tick.locator(".cloud-tick-label");
       if (await visibleLabel.count()) await checkText(visibleLabel, [".cloud-tick", ".cloud-track"], `${endpoint} hour label`, evidence);

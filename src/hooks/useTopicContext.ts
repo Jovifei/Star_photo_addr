@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
 import { buildProductHref, readProductLinkContext } from "@/lib/productRoutes";
 import { locationIdentity, resolveLocationTransfer, type IdentityPoint, type LocationSourceScope } from "@/lib/locationIdentity";
 
-/** Topic maps are client-only. URL selections preserve coordinates even outside the catalogue. */
-export function useTopicContext<T extends IdentityPoint>(catalogue: readonly T[], scope: LocationSourceScope, baseDate: string) {
-  const [incoming] = useState(() => readProductLinkContext(new URLSearchParams(window.location.search)));
+/** URL selections preserve coordinates even outside the catalogue. */
+export function useTopicContext<T extends IdentityPoint>(catalogue: readonly T[], scope: LocationSourceScope, baseDate: string, initialSearch: string) {
+  const [incoming] = useState(() => readProductLinkContext(new URLSearchParams(initialSearch)));
   const transfer = incoming.identity ? resolveLocationTransfer(incoming.identity, catalogue, scope) : null;
   const [dateChosen, setDateChosen] = useState(false);
   const requestedDate = incoming.night ?? incoming.forecastTime?.slice(0, 10);

@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 /** Conic-gradient score ring. */
 export function scoreRingValue(value?: number | null): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100

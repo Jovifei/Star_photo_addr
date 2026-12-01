@@ -1,14 +1,15 @@
 "use client";
+import dynamic from "next/dynamic";
+import BasemapPreview from "@/components/BasemapPreview";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
 import type { ReactNode } from "react";
-import MapViewportObserver from "@/components/MapViewportObserver";
-import MapTileStatus from "@/components/MapTileStatus";
-import BlankMapPicker from "@/components/BlankMapPicker";
 import MobileDataSheet from "@/components/MobileDataSheet";
 import TopicMapSearch from "@/components/TopicMapSearch";
-import { useMobilePanelViewport } from "@/components/ResponsiveMapControls";
+import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
+import { useDataExpiry } from "@/hooks/useDataExpiry";
 import { nearbyDirectorySites, type Coordinate } from "@/lib/nearbyDirectorySites";
+import { CLOUD_SEA_SNAPSHOT_FRESH_MS, snapshotSourceAgeMs } from "@/lib/snapshotProvenance";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -17,24 +18,8 @@ import {
   Mountain as Mountains,
   RefreshCw,
 } from "lucide-react";
-import {
-  CircleMarker,
-  ImageOverlay,
-  MapContainer,
-  Popup,
-  TileLayer,
-} from "react-leaflet";
-import "leaflet/dist/leaflet.css";
-import type { CircleMarker as LeafletCircleMarker, Map as LeafletMap } from "leaflet";
-import ChineseLabelLayer from "@/components/ChineseLabelLayer";
-import BoundaryLayers from "@/components/BoundaryLayers";
+import { createMapViewFocus } from "@/lib/mapViewFocus";
 import ProductHeader from "@/components/ProductHeader";
-import {
-  BASEMAP_ATTRIBUTION,
-  BASEMAP_SUBDOMAINS,
-  BASEMAP_TILE_CLASS_NAME,
-  BASEMAP_TILE_URL,
-} from "@/lib/constants";
 import { CLOUD_SEA_SITES, type CloudSeaSite } from "@/lib/cloudseaSites";
 import {
   CLOUD_SEA_EMPTY_WINDOW,
@@ -50,12 +35,17 @@ import { buildProbabilityOverlay } from "@/lib/cloudseaOverlay";
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
-import { formatCompactCalendarDate } from "@/lib/nighttime";
+import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
-import CloudSeaSiteDetail from "./CloudSeaSiteDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
 import { selectCloudSeaWindow } from "@/lib/cloudseaWindowSelection";
 import "./cloudsea.css";
+
+const CloudSeaSiteDetail = dynamic(() => import("./CloudSeaSiteDetail"), {
+  loading: () => <p role="status">正在加载点位详情…</p>,
+});
+
+const CloudSeaMap = dynamic(() => import("./CloudSeaMap"), { ssr: false });
 
 type Phase = "morning" | "evening";
 type RangeMode = 0 | 1 | 2 | 3;
@@ -78,19 +68,6 @@ const LEVEL_LABELS: Array<{ level: CloudSeaConditionLevel; range: string }> = [
   { level: "p90", range: "80–90" },
   { level: "p100", range: "90–100" },
 ];
-
-function todayKey(): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const values = Object.fromEntries(
-    parts.map((part) => [part.type, part.value]),
-  );
-  return `${values.year}-${values.month}-${values.day}`;
-}
 
 function shiftDate(date: string, days: number): string {
   const value = new Date(`${date}T12:00:00Z`);
@@ -126,7 +103,7 @@ const RANGE_OPTIONS: Array<{ value: RangeMode; label: string; hint: string }> = 
   },
 ];
 
-interface RankedSite {
+export interface RankedSite {
   site: CloudSeaSite;
   window: CloudSeaWindowScore;
   dateKey: string;
@@ -168,28 +145,56 @@ function coverageNotices(snapshot: CloudSeaSnapshot): string[] {
   return notices;
 }
 
-export default function CloudSeaApp() {
-  const contextBaseDate = todayKey();
-  const topicContext = useTopicContext(CLOUD_SEA_SITES, "cloudsea", contextBaseDate);
+export default function CloudSeaApp({ initialSearch, initialDate }: { initialSearch: string; initialDate: string }) {
+  const [basemapReady, setBasemapReady] = useState(false);
+  const [baseDate, setBaseDate] = useState(initialDate);
+  const topicContext = useTopicContext(CLOUD_SEA_SITES, "cloudsea", baseDate, initialSearch);
   const model = topicContext.incoming.model ?? "gfs";
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "morning");
   const [range, setRange] = useState<RangeMode>(topicContext.initialRange);
-  const [snapshots, setSnapshots] = useState<Record<string, CloudSeaSnapshot>>(
+  const [rawSnapshots, setSnapshots] = useState<Record<string, CloudSeaSnapshot>>(
     {},
   );
+  const sourceDeadlines = useMemo(() => Object.values(rawSnapshots).flatMap((snapshot) =>
+    Object.values(snapshot.provenance?.sourcesBySite ?? {}).flatMap((sources) => sources.flatMap((source) => {
+      const timestamp = source.sourceFetchedAt;
+      if (typeof timestamp !== "string" || !/(Z|[+-]\d{2}:\d{2})$/i.test(timestamp)) return [];
+      const instant = Date.parse(timestamp);
+      return Number.isFinite(instant) ? [instant + CLOUD_SEA_SNAPSHOT_FRESH_MS + 1] : [];
+    })),
+  ), [rawSnapshots]);
+  const expiryRevision = useDataExpiry(sourceDeadlines);
+  const snapshots = useMemo(() => {
+    void expiryRevision;
+    return Object.fromEntries(Object.entries(rawSnapshots).map(([date, snapshot]) => [date, {
+      ...snapshot,
+      stale: snapshot.stale || snapshotSourceAgeMs(snapshot.provenance) > CLOUD_SEA_SNAPSHOT_FRESH_MS,
+    }]));
+  }, [rawSnapshots, expiryRevision]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [dataNotice, setDataNotice] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
   const [selectedSiteId, setSelectedSiteId] = useState<string | null>(topicContext.transfer?.site?.id ?? null);
+  const selectedSite = CLOUD_SEA_SITES.find((site) => site.id === selectedSiteId) ?? null;
   const [pickedPoint, setPickedPoint] = useState<Coordinate | null>(topicContext.incoming.identity && !topicContext.transfer?.site ? { latitude: topicContext.incoming.identity.latitude, longitude: topicContext.incoming.identity.longitude } : null);
   const mobile = useMobilePanelViewport();
   const [scoreThreshold, setScoreThreshold] = useState(0);
-  const mapRef = useRef<LeafletMap | null>(null);
-  const markerRefs = useRef(new Map<string, LeafletCircleMarker>());
+  const [initialMapView] = useState(() => {
+    const point = topicContext.transfer?.site ?? topicContext.incoming.identity;
+    return point ? { latitude: point.latitude, longitude: point.longitude, zoom: 8 }
+      : { latitude: 32, longitude: 108, zoom: 5 };
+  });
+  const [mapFocus] = useState(createMapViewFocus);
   const snapshotRequestIdRef = useRef(0);
   const snapshotControllerRef = useRef<AbortController | null>(null);
 
-  const baseDate = useMemo(() => todayKey(), []);
+  useEffect(() => {
+    const updateDate = () => setBaseDate(localDateKey(new Date(), "Asia/Shanghai"));
+    updateDate();
+    const timer = window.setInterval(updateDate, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const activeDates = useMemo<string[]>(() => {
     if (range === 3) {
       return [baseDate, shiftDate(baseDate, 1), shiftDate(baseDate, 2)];
@@ -208,6 +213,7 @@ export default function CloudSeaApp() {
       snapshotControllerRef.current = controller;
       setRefreshing(forceRefresh);
       setDataNotice("");
+      setLoadFailed(false);
       setLoading(true);
       try {
         const results: SnapshotLoadResult[] = [];
@@ -316,6 +322,7 @@ export default function CloudSeaApp() {
           const dateNotices = new Set([...coverageNotices(snapshot), ...diagnostics]);
           if (dateNotices.size) notices.push(`${dateLabel(result.date)}：${[...dateNotices].join("；")}`);
         }
+        setLoadFailed(results.some((result) => !result.snapshot && Boolean(result.error)));
         setDataNotice(notices.join("\n"));
       } catch (error) {
         if (
@@ -326,6 +333,7 @@ export default function CloudSeaApp() {
         }
         const message =
           error instanceof Error ? error.message : "云海快照不可用";
+        setLoadFailed(true);
         setDataNotice(message);
         console.error("Failed to load cloudsea snapshot", error);
       } finally {
@@ -375,9 +383,6 @@ export default function CloudSeaApp() {
     return list;
   }, [activeDates, snapshots, phase, primaryDate]);
 
-  useEffect(() => {
-    if (selectedSiteId) markerRefs.current.get(selectedSiteId)?.bringToFront();
-  }, [rankedSites, selectedSiteId]);
 
   const filteredRankedSites = useMemo(
     () => filterByScoreThreshold(rankedSites, scoreThreshold, (ranked) => ranked.window.score),
@@ -446,11 +451,38 @@ export default function CloudSeaApp() {
   const snapshotStale = activeDates.some((date) => Boolean(snapshots[date]?.stale));
   const selectedSnapshotStale = Boolean(selectedSnapshot?.stale);
   const mainConclusionStale = selectedContext ? selectedSnapshotStale : snapshotStale;
+  const mainSourceUnknown = (selectedContext ? [selectedSnapshot] : activeDates.map((date) => snapshots[date]))
+    .some((snapshot) => snapshot && !Number.isFinite(snapshotSourceAgeMs(snapshot.provenance)));
+  const sourceNotices = activeDates.flatMap((date) => {
+    const snapshot = snapshots[date];
+    if (!snapshot) return [];
+    const age = snapshotSourceAgeMs(snapshot.provenance);
+    if (!Number.isFinite(age)) return [`${dateLabel(date)}：天气来源时间待核，仅供参考`];
+    return age > CLOUD_SEA_SNAPSHOT_FRESH_MS
+      ? [`${dateLabel(date)}：天气来源已过期，旧数据仅供参考`]
+      : [];
+  });
+  const visibleDataNotice = [dataNotice, ...sourceNotices].filter(Boolean).join("；");
+  const previewStatus = !hasActiveSnapshot
+    ? "数据读取异常 · 展开查看"
+    : loadFailed
+      ? "数据刷新失败 · 展开查看"
+    : mainSourceUnknown
+      ? "展开查看待核来源时间"
+      : mainConclusionStale
+        ? "展开查看旧数据来源"
+        : snapshotStale
+          ? "其他日期含旧数据 · 展开查看"
+          : activeDates.some((date) => snapshots[date] && coverageNotices(snapshots[date]).length)
+            ? "数据覆盖不完整 · 展开查看"
+            : "数据状态有提示 · 展开查看";
   const mobileConclusion =
     loading && !hasActiveSnapshot
       ? "正在读取云海条件数据…"
       : !hasActiveSnapshot
         ? "数据不可用 · 请重试"
+        : mainSourceUnknown
+          ? "来源时间待核 · 仅供参考"
         : mainConclusionStale
           ? "旧数据 · 仅供参考"
           : selectedWindow?.score != null
@@ -486,8 +518,8 @@ export default function CloudSeaApp() {
     setPickedPoint(null);
     setSelectedSiteId(siteId);
     const target = CLOUD_SEA_SITES.find((site) => site.id === siteId);
-    if (target && mapRef.current) {
-      mapRef.current.flyTo([target.latitude, target.longitude], 8, {
+    if (target) {
+      mapFocus.flyTo([target.latitude, target.longitude], 8, {
         duration: 1.2,
       });
     }
@@ -499,7 +531,7 @@ export default function CloudSeaApp() {
     <div className="cloudsea-root app-shell">
       <TopicMapSearch sites={CLOUD_SEA_SITES}
         onSite={(site) => handleSelectSite(site.id)}
-        onCoordinate={(point) => { setSelectedSiteId(null); setPickedPoint(point); mapRef.current?.flyTo([point.latitude, point.longitude], 8); }} />
+        onCoordinate={(point) => { setSelectedSiteId(null); setPickedPoint(point); mapFocus.flyTo([point.latitude, point.longitude], 8); }} />
       <ProductHeader
         mark={<Mountains size={18} aria-hidden="true" />}
         markClassName="cloudsea-mark"
@@ -570,128 +602,25 @@ export default function CloudSeaApp() {
         Beta · 条件指数综合 Open-Meteo {model.toUpperCase()} surface 天气与压力层数值模式剖面；云底/云顶、山顶相对层位和逆温均为模式推导，不是探空或现场仪器实测，也不是实拍样本校准的事件概率。
         </p>
       </details>
-      <div
+      <main
         className="cloudsea-body"
-        data-inspector-open={selectedRanked ? "true" : "false"}
+        data-inspector-open={selectedSite ? "true" : "false"}
       >
         <div className="cloudsea-map-pane">
-          <MapContainer
-            center={[32.0, 108.0]}
-            zoom={5}
-            minZoom={3}
-            maxZoom={12}
-            scrollWheelZoom={true}
-            dragging
-            touchZoom
-            doubleClickZoom
-            ref={mapRef}
-          >
-            <TileLayer
-              attribution={BASEMAP_ATTRIBUTION}
-              url={BASEMAP_TILE_URL}
-              subdomains={BASEMAP_SUBDOMAINS}
-              className={BASEMAP_TILE_CLASS_NAME}
-            />
-            <BoundaryLayers />
-            <ChineseLabelLayer />
-
-            {conditionOverlay && (
-              <ImageOverlay
-                url={conditionOverlay.url}
-                bounds={conditionOverlay.bounds}
-                opacity={0.7}
-                alt="云海条件指数点位插值色面"
-              />
-            )}
-
-            {rankedSites.map(({ site, window: windowScore }) => {
-              const level = markerLevelFor(
-                windowScore.score,
-                windowScore.conditionLevel,
-              );
-              const isUnknown = level === "unknown";
-              const color = isUnknown ? UNKNOWN_MARKER_COLOR : LEVEL_COLORS[level];
-              const isSelected = site.id === selectedSiteId;
-
-              return (
-                <CircleMarker
-                  key={site.id}
-                  ref={(marker) => {
-                    if (marker) markerRefs.current.set(site.id, marker);
-                    else markerRefs.current.delete(site.id);
-                  }}
-                  center={[site.latitude, site.longitude]}
-                  radius={isSelected ? 10 : isUnknown ? 6 : 7}
-                  pathOptions={{
-                    className: "topic-site-marker",
-                    color: isSelected ? "#ffffff" : color,
-                    weight: isSelected ? 3 : 1.5,
-                    fillColor: color,
-                    fillOpacity: isUnknown ? 0.38 : 0.88,
-                    bubblingMouseEvents: false,
-                    dashArray: isUnknown ? "3 3" : undefined,
-                  }}
-                  eventHandlers={{
-                    click: () => { setPickedPoint(null); setSelectedSiteId(site.id); },
-                  }}
-                >
-                  <Popup className="cloudsea-popup">
-                    <div style={{ color: "#041018", minWidth: "180px" }}>
-                      <h3
-                        style={{ margin: "0 0 4px", fontSize: "14px" }}
-                      >
-                        {site.name}（{site.altitude}m）
-                      </h3>
-                      <p
-                        style={{
-                          margin: "0 0 6px",
-                          fontSize: "12px",
-                          color: "#555",
-                        }}
-                      >
-                        {site.province} · {site.viewpoint}
-                      </p>
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          fontWeight: "bold",
-                          marginBottom: "4px",
-                        }}
-                      >
-                        <span>
-                          窗口平均条件指数: {windowScore.conditionLabel ?? "—"}
-                        </span>
-                        <span
-                          style={{
-                            color:
-                              windowScore.cloudPosition === "above"
-                                ? "#27ae60"
-                                : "#d35400",
-                          }}
-                        >
-                          {windowScore.peakTime ? `${windowScore.peakTime} 层位 · ` : ""}{windowScore.positionLabel}
-                        </span>
-                      </div>
-                      <CloudSeaWindowEvidence window={windowScore} />
-                      {windowScore.score == null ? (
-                        <div className="cloudsea-popup-unavailable">数据不足</div>
-                      ) : null}
-                      <div style={{ fontSize: "11px", color: "#666" }}>
-                        {windowScore.cloudPosition === "in" ? "最高有云采样层" : "模式云顶"}: {windowScore.cloudTopM != null ? `${windowScore.cloudTopM}m` : "—"} · {windowScore.cloudPosition === "in" ? "最低有云采样层" : "模式云底"}:{" "}
-                        {windowScore.cloudBaseM != null
-                          ? `${windowScore.cloudBaseM}m`
-                          : "—"}
-                      </div>
-                    </div>
-                  </Popup>
-                </CircleMarker>
-              );
-            })}
-            <BlankMapPicker point={pickedPoint} onPick={(point) => { setSelectedSiteId(null); setPickedPoint(point); }} />
-            <MapViewportObserver />
-            <MapTileStatus />
-          </MapContainer>
+          <CloudSeaMap
+            initialView={initialMapView}
+            rankedSites={rankedSites}
+            selectedSiteId={selectedSiteId}
+            pickedPoint={pickedPoint}
+            conditionOverlay={conditionOverlay}
+            onBasemapReady={() => setBasemapReady(true)}
+            onMapReady={mapFocus.setMap}
+            levelColors={LEVEL_COLORS}
+            unknownMarkerColor={UNKNOWN_MARKER_COLOR}
+            onSelect={(id) => { setPickedPoint(null); setSelectedSiteId(id); }}
+            onPick={(point) => { setSelectedSiteId(null); setPickedPoint(point); }}
+          />
+          <BasemapPreview {...initialMapView} ready={basemapReady} />
 
         </div>
 
@@ -714,13 +643,13 @@ export default function CloudSeaApp() {
             testId="cloudsea-score-threshold"
             onChange={setScoreThreshold}
           />
-          {dataNotice ? (
+          {visibleDataNotice ? (
             <div
               className="cloudsea-beta-banner cloudsea-evidence-status"
               data-testid="cloudsea-evidence-status"
               role="status"
             >
-              数据状态 · {dataNotice}
+              数据状态 · {visibleDataNotice}
             </div>
           ) : null}
 
@@ -880,15 +809,15 @@ export default function CloudSeaApp() {
           title={selectedRanked?.site.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
           conclusion={mobileConclusion}
           bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : dateLabel(primaryDate)}`}
-          status={dataNotice}
-          previewStatus={!hasActiveSnapshot ? "数据读取异常 · 展开查看" : mainConclusionStale ? "展开查看旧数据来源" : "数据覆盖不完整 · 展开查看"}
+          status={visibleDataNotice}
+          previewStatus={previewStatus}
           collapseToPeek
         >{(level) => <>
           {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近云海目录山峰">
             <p>所点坐标只用于找附近山峰；下列指数属于目录点位，不代表该坐标的预测。</p>
             {nearby.map(({ site, distanceKm }) => {
               const forecast = rankedSites.find((entry) => entry.site.id === site.id);
-              return <button key={site.id} type="button" onClick={() => forecast ? handleSelectSite(site.id) : mapRef.current?.flyTo([site.latitude, site.longitude], 8)}>
+              return <button key={site.id} type="button" onClick={() => forecast ? handleSelectSite(site.id) : mapFocus.flyTo([site.latitude, site.longitude], 8)}>
                 <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.conditionLabel ?? "数据不足"}</span>
               </button>;
             })}
@@ -931,8 +860,12 @@ export default function CloudSeaApp() {
               onClose={() => setSelectedSiteId(null)}
             />
           </ResponsiveTopicDetail>
-        ) : null}
-      </div>
+        ) : selectedSite && !mobile ? <aside className="cloudsea-site-detail cloudsea-detail-pending" aria-label={`${selectedSite.name}云海摄影详情`}>
+          <button type="button" data-detail-close onClick={() => setSelectedSiteId(null)}>关闭详情</button>
+          <h2>{selectedSite.name}</h2>
+          <p role="status">{loading ? "正在读取该点位云海快照，条件指数尚未确认。" : "该点位暂无可用云海快照，条件指数未知。"}</p>
+        </aside> : null}
+      </main>
       <SnapshotSourceDisclosure snapshot={selectedContext?.snapshot ?? snapshots[primaryDate]} siteId={selectedSiteId} />
     </div>
   );

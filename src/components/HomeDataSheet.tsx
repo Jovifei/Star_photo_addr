@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { resolveWallHour } from "@/lib/absoluteForecastTime";
+import { forecastSourceFetchedAt } from "@/lib/forecastIntegrity";
 import { useStore } from "@/lib/store";
-import { evaluateNight } from "@/lib/scoring";
+import { useNightEvidence } from "@/hooks/useNightEvidence";
 import { buildDecisionSummary } from "@/lib/decisionSummary";
 import MobileDataSheet from "@/components/MobileDataSheet";
 import CloudTimeline from "@/components/CloudTimeline";
@@ -22,14 +23,13 @@ export default function HomeDataSheet({ children, compactContent, candidatePane 
     window.requestAnimationFrame(() => sourceButton.current?.focus({ preventScroll: true }));
   }, []);
   const leadIndex = Math.max(0, state.nightKeys.indexOf(state.selectedNight));
-  const evaluation = useMemo(() => {
-    if (!state.forecast || state.forecast.metadata?.model !== state.cloudState.model || !state.selectedLocation) return null;
-    return evaluateNight(state.forecast, state.selectedLocation, state.selectedNight, leadIndex);
-  }, [state.forecast, state.cloudState.model, state.selectedLocation, state.selectedNight, leadIndex]);
+  const { evaluation, loading: nightLoading, error: nightError } = useNightEvidence(
+    state.forecast, state.selectedLocation, state.cloudState.model, state.selectedNight, leadIndex,
+  );
   const model = buildDecisionSummary({
     location: state.selectedLocation,
     evaluation,
-    loading: state.loading,
+    loading: state.loading || nightLoading,
     hasWeatherFacts: state.forecast?.metadata?.model === state.cloudState.model && state.forecast.hourly.some(hour => [hour.cloudCover, hour.precipitation, hour.windSpeed].some(value => value != null && Number.isFinite(value))),
     updatedAt: state.forecast?.metadata?.fetchedAt ?? state.forecast?.fetchedAt ?? state.forecastAvailability.lastSuccessAt ?? null,
   });
@@ -39,20 +39,23 @@ export default function HomeDataSheet({ children, compactContent, candidatePane 
   const rawFacts = matchingForecast ? <section className="mobile-sheet-weather-facts" aria-label="当前时次原始天气">
     <div className="small"><b>{matchingForecast.metadata?.model.toUpperCase()}</b> · {rawHour?.time ?? "所选时次暂无数据"} · {matchingForecast.metadata?.stale ? "旧预报，仅供参考" : "预报原值"}</div>
     <div className="small">云 {rawValue(rawHour?.cloudCover, "%")} · 雨 {rawValue(rawHour?.precipitation, "mm")} · 风 {rawValue(rawHour?.windSpeed, "m/s")}</div>
-    <div className="small muted">来源 Open-Meteo · 抓取 {matchingForecast.metadata?.sourceFetchedAt ?? matchingForecast.fetchedAt}；评分暂缓不代表这些字段不存在。</div>
+    <div className="small muted">来源 Open-Meteo · 抓取 {forecastSourceFetchedAt(matchingForecast) ?? "未提供"}；评分暂缓不代表这些字段不存在。</div>
   </section> : null;
   const darkSky = state.mapWorkspace === "sites";
   const bortle = state.sample?.bortle;
-  const forecastStatus = state.forecastAvailability.error
+  const freshness = state.forecastAvailability.freshnessStatus;
+  const forecastStatus = freshness
+    ? `${freshness === "expired" ? "天气资料已过期" : "天气来源时间待核"}${state.forecastAvailability.error ? `：${state.forecastAvailability.error}` : ""}`
+    : state.forecastAvailability.error
     ? `${state.forecastAvailability.staleInUse ? "旧预报" : "天气不可用"}：${state.forecastAvailability.error}`
-    : state.loading ? "正在读取逐小时预报" : null;
+    : state.loading ? "正在读取逐小时预报" : nightLoading ? "正在计算夜间观测条件" : nightError ? "夜间评分暂不可用" : null;
 
   return <MobileDataSheet
     title={state.selectedLocation?.name ?? (darkSky ? "暗夜选址" : "今夜观测")}
     conclusion={darkSky ? (bortle != null && bortle >= 1 && bortle <= 9 ? `暗空参考 B${bortle} · ${model.gradeLabel}` : `暗空资料未知 · ${model.gradeLabel}`) : model.gradeLabel}
     bestTime={darkSky ? `年度夜光参考 · 今晚窗口 ${model.windowLabel}` : `最佳窗口 ${model.windowLabel}`}
     status={forecastStatus}
-    selectionKey={state.selectedLocation?.id ?? null}
+    selectionKey={String(state.locationSelectionRevision)}
   >{(level) => level === "full" ? <>
     {rawFacts}<CloudTimeline />{children}
     <section className="mobile-sheet-candidates" aria-label="候选地点对比">{candidatePane}</section>

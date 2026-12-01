@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useMobilePanelViewport } from "@/components/ResponsiveMapControls";
-import ChangelogModal from "@/components/ChangelogModal";
+import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import { APP_VERSION_LABEL } from "@/lib/appVersion";
+
+const ChangelogModal = dynamic(() => import("@/components/ChangelogModal"));
 
 export type MobileSheetLevel = "peek" | "half" | "full";
 const LEVELS: MobileSheetLevel[] = ["peek", "half", "full"];
@@ -31,6 +33,7 @@ export default function MobileDataSheet({
 }) {
   const mobile = useMobilePanelViewport();
   const [level, setLevel] = useState<MobileSheetLevel>("peek");
+  const [bodyMounted, setBodyMounted] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const lastSelection = useRef(selectionKey);
   const dragStart = useRef<number | null>(null);
@@ -39,17 +42,22 @@ export default function MobileDataSheet({
   const expandButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (selectionKey && selectionKey !== lastSelection.current) setLevel("half");
+    if (selectionKey && selectionKey !== lastSelection.current) {
+      setBodyMounted(true);
+      setLevel("half");
+    }
     lastSelection.current = selectionKey;
   }, [selectionKey]);
 
   const step = (direction: -1 | 1) => {
+    if (direction === 1) setBodyMounted(true);
     setLevel((current) => LEVELS[Math.max(0, Math.min(2, LEVELS.indexOf(current) + direction))]);
   };
   const stepFromButton = (direction: -1 | 1) => {
     const destination = direction === -1 && collapseToPeek
       ? "peek"
       : LEVELS[Math.max(0, Math.min(2, LEVELS.indexOf(level) + direction))];
+    if (destination !== "peek") setBodyMounted(true);
     setLevel(destination);
     // The edge button unmounts at peek/full. Keep keyboard focus in the sheet.
     if (destination === "peek" || destination === "full") {
@@ -69,8 +77,7 @@ export default function MobileDataSheet({
     if (Math.abs(travel) >= 36) step(travel < 0 ? 1 : -1);
   };
 
-  if (!mobile) return null;
-
+  // CSS selects the viewport; render the real summary before hydration.
   return (
     <section className="mobile-data-sheet" data-level={level} data-testid="mobile-data-sheet" aria-label={`${title}数据面板`}>
       <div
@@ -114,12 +121,12 @@ export default function MobileDataSheet({
         </div>
       </div>
       {status && level !== "peek" ? <p className="mobile-data-sheet-status" role="status">{status}</p> : null}
-      <div className="mobile-data-sheet-body" data-testid="mobile-data-sheet-body">
+      {mobile && bodyMounted ? <div className="mobile-data-sheet-body" data-testid="mobile-data-sheet-body">
         {typeof children === "function" ? children(level) : children}
         <button type="button" className="mobile-sheet-version" aria-label={`查看版本更新记录 ${APP_VERSION_LABEL}`}
           onClick={() => setChangelogOpen(true)}>更新记录 · {APP_VERSION_LABEL}</button>
-        <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
-      </div>
+        {changelogOpen ? <ChangelogModal open onClose={() => setChangelogOpen(false)} /> : null}
+      </div> : null}
     </section>
   );
 }

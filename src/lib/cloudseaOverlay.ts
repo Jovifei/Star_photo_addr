@@ -4,6 +4,8 @@
 // a continuous colour field via inverse-distance weighting (IDW).
 // Color palette: Blue-cyan scale representing the ethereal sea of clouds.
 
+import { overlayRowLatitude } from "./overlayProjection";
+
 export interface OverlayPoint {
   latitude: number;
   longitude: number;
@@ -78,6 +80,17 @@ export function interpolateScoreGridDetailed(
   bounds: [[number, number], [number, number]] = DEFAULT_BOUNDS,
   influenceKm = INFLUENCE_KM,
 ): GridResult {
+  return interpolateScoreGridKernel(points, width, height, bounds, influenceKm, false);
+}
+
+function interpolateScoreGridKernel(
+  points: OverlayPoint[],
+  width: number,
+  height: number,
+  bounds: [[number, number], [number, number]],
+  influenceKm: number,
+  renderOnly: boolean,
+): GridResult {
   const scores = new Float32Array(width * height).fill(NaN);
   const minDistances = new Float32Array(width * height).fill(Infinity);
   const valid = points.filter(
@@ -90,19 +103,23 @@ export function interpolateScoreGridDetailed(
 
   const [south, west] = bounds[0];
   const [north, east] = bounds[1];
-  const latStep = (north - south) / (height - 1);
-  const lngStep = (east - west) / (width - 1);
+  const lngStep = (east - west) / width;
 
   for (let row = 0; row < height; row += 1) {
-    const lat = south + row * latStep;
+    const lat = overlayRowLatitude(south, north, row, height);
     const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    // Transparent rows need no nearest-point distance; keep a margin for boundary rounding.
+    const candidates = renderOnly && Number.isFinite(influenceKm)
+      ? valid.filter((point) => Math.abs(point.latitude - lat) * 111.32 <= Math.max(0.5, influenceKm) + 1e-7)
+      : valid;
+    if (!candidates.length) continue;
     for (let column = 0; column < width; column += 1) {
-      const lng = west + column * lngStep;
+      const lng = west + (column + 0.5) * lngStep;
       let weightSum = 0;
       let scoreSum = 0;
       let closestDist = Infinity;
 
-      for (const point of valid) {
+      for (const point of candidates) {
         const distance = distanceKmFlat(
           lat,
           lng,
@@ -166,12 +183,13 @@ export function buildProbabilityOverlay(
       (bounds[1][1] - bounds[0][1]),
   );
 
-  const { scores, minDistances } = interpolateScoreGridDetailed(
+  const { scores, minDistances } = interpolateScoreGridKernel(
     points,
     width,
     height,
     bounds,
     INFLUENCE_KM,
+    true,
   );
 
   const canvas = document.createElement("canvas");

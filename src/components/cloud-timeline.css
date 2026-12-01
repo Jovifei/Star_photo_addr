@@ -1,0 +1,924 @@
+/* Visible timeline presentation, in original source cascade order. */
+/* src/app/globals.css */
+.hourly-matrix { margin-top: 10px; border: 1px solid rgba(132, 158, 221, .28); border-radius: 14px; background: rgba(14, 22, 53, .92); overflow: hidden; }
+.hourly-matrix-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 8px; }
+.hourly-matrix-head h3 { margin: 2px 0 0; color: #eef3ff; font-size: 14px; }
+.hourly-matrix-status { color: var(--amber); font-size: 12px; }
+.hourly-matrix-scroll { overflow-x: auto; overscroll-behavior-inline: contain; }
+.hourly-matrix table { min-width: 700px; width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.hourly-matrix th, .hourly-matrix td { border-right: 1px solid rgba(128, 151, 215, .2); border-bottom: 1px solid rgba(128, 151, 215, .2); padding: 0; text-align: center; }
+.hourly-matrix thead th { position: sticky; top: 0; z-index: 3; min-width: 56px; background: #20295b; color: #dbe5ff; }
+.hourly-matrix thead th:first-child, .hourly-matrix tbody th { position: sticky; left: 0; z-index: 4; width: 86px; min-width: 86px; padding: 6px 8px; background: #20295b; color: #dbe5ff; text-align: left; font-size: 11px; }
+.hourly-matrix tbody th { z-index: 2; background: #1a234d; font-weight: 600; }
+.hourly-matrix th small, .hourly-matrix tbody th small { display: block; margin-top: 2px; color: #8795bd; font-size: 10px; font-weight: 400; }
+.hourly-matrix-time, .hourly-matrix td button { display: flex; width: 100%; min-height: 38px; align-items: center; justify-content: center; border: 0; color: #edf2ff; background: transparent; cursor: pointer; font: inherit; }
+.hourly-matrix-time { flex-direction: column; gap: 2px; padding: 7px 3px; }
+.hourly-matrix-time small { color: #8fa2d3; font-size: 9px; }
+.hourly-matrix th.selected, .hourly-matrix td.selected { box-shadow: inset 0 0 0 2px #7ab9ff; }
+.hourly-matrix td button:hover, .hourly-matrix td button:focus-visible, .hourly-matrix-time:hover, .hourly-matrix-time:focus-visible { background: rgba(102, 161, 255, .2); outline: none; }
+.hourly-matrix td.cloud { background: linear-gradient(90deg, rgba(61, 99, 213, .12), rgba(75, 121, 247, .12)); }
+.hourly-matrix td.cloud::before, .hourly-matrix td.temperature::before, .hourly-matrix td.precipitation::before { content: ""; position: absolute; inset: auto 0 0; height: var(--matrix-value, 0%); opacity: .24; pointer-events: none; }
+.hourly-matrix td { position: relative; }
+.hourly-matrix td.cloud::before { background: #526ff0; }
+.hourly-matrix td.temperature::before { background: #f3b95f; }
+.hourly-matrix td.precipitation::before { background: #e86666; }
+.hourly-matrix td button { position: relative; z-index: 1; }
+.hourly-matrix-legend { display: flex; flex-wrap: wrap; gap: 10px 16px; padding: 9px 12px; color: #9caed6; font-size: 11px; }
+.legend-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 4px; border-radius: 2px; vertical-align: -1px; }
+.legend-swatch.cloud { background: #526ff0; }
+.legend-swatch.temperature { background: #f3b95f; }
+.legend-swatch.precipitation { background: #e86666; }
+.cloud-night-tabs { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 8px; }
+.cloud-night-tabs button { flex: 0 0 auto; border: 1px solid rgba(132, 158, 221, .35); border-radius: 999px; padding: 5px 10px; color: #aebbe0; background: rgba(20, 30, 72, .78); cursor: pointer; font-size: 11px; }
+.cloud-night-tabs button.active, .cloud-night-tabs button:hover { border-color: #7ab9ff; color: #fff; background: rgba(64, 105, 211, .5); }
+.cloud-summary-card { display: grid; grid-template-columns: repeat(auto-fit, minmax(62px, 1fr)); gap: 5px; margin: 4px 0 8px; }
+.cloud-summary-card span { display: flex; flex-direction: column; gap: 2px; border: 1px solid rgba(132, 158, 221, .22); border-radius: 8px; padding: 5px 6px; color: #eef3ff; font-size: 11px; }
+.cloud-summary-card b { color: #8795bd; font-size: 10px; font-weight: 500; }
+.cloud-timeline {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 18px;
+  z-index: 650;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: var(--radius);
+  backdrop-filter: blur(10px);
+  box-shadow: rgba(0, 0, 0, 0.3) 0 16px 44px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cloud-timeline-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cloud-timeline-play {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--green-soft);
+  font-size: 12px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: all var(--transition);
+}
+.cloud-timeline-play:hover {
+  border-color: var(--green);
+  color: var(--green);
+}
+.cloud-timeline-play.playing {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+.cloud-timeline-speed {
+  display: inline-flex;
+  gap: 1px;
+  flex-shrink: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-deep, #04101a);
+}
+.cloud-timeline-speed button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 9px;
+  font-family: var(--font-mono);
+  padding: 2px 4px;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.cloud-timeline-speed button.active {
+  color: #02070b;
+  background: var(--green, #79cfe2);
+  font-weight: 700;
+}
+.cloud-track {
+  flex: 1;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(3, 13, 19, 0.62);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cloud-track:focus-visible {
+  outline: 1px solid var(--green);
+  outline-offset: 1px;
+}
+.cloud-track::-webkit-scrollbar {
+  display: none;
+}
+.cloud-track-seg {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.cloud-track-seg.day {
+  flex: 0 0 auto;
+  opacity: 0.55;
+}
+.cloud-track-seg.day .cloud-track-ticks {
+  gap: 3px;
+}
+.cloud-track-seg-label {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  padding: 1px 2px;
+  border-radius: 3px;
+  text-align: left;
+  transition: color var(--transition);
+}
+.cloud-track-seg-label:hover {
+  color: var(--text);
+}
+.cloud-track-seg.active .cloud-track-seg-label {
+  color: var(--green, #79cfe2);
+}
+.cloud-track-seg.day .cloud-track-seg-label {
+  cursor: default;
+  font-weight: 500;
+}
+.cloud-track-ticks {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  min-width: 0;
+}
+.cloud-tick {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 12px 0 2px;
+  min-width: 24px;
+  min-height: 24px;
+  flex: 1 1 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+.cloud-tick-mark {
+  width: 2px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--line-strong, rgba(151, 211, 225, 0.34));
+  transition: background var(--transition), height var(--transition), box-shadow var(--transition);
+}
+.cloud-tick:hover .cloud-tick-mark {
+  background: var(--text);
+  height: 12px;
+}
+.cloud-tick.active .cloud-tick-mark {
+  background: var(--green, #79cfe2);
+  height: 14px;
+  box-shadow: 0 0 8px rgba(121, 207, 226, 0.55);
+}
+.cloud-tick-label {
+  font-size: 9px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  line-height: 1;
+  white-space: nowrap;
+}
+.cloud-tick.active .cloud-tick-label {
+  color: var(--green, #79cfe2);
+  font-weight: 700;
+}
+.cloud-track-seg.day .cloud-tick {
+  min-width: 24px;
+  padding-top: 15px;
+}
+.cloud-track-empty {
+  color: var(--muted);
+  font-size: 11px;
+  padding: 6px 10px;
+  white-space: nowrap;
+}
+@media (max-width: 1080px) {
+  .cloud-tick-label {
+    display: none;
+  }
+  .cloud-tick.active .cloud-tick-label {
+    display: block;
+  }
+}
+.cloud-timeline-range {
+  display: inline-flex;
+  gap: 2px;
+  flex-shrink: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-deep, #04101a);
+}
+.cloud-timeline-range button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.cloud-timeline-range button:hover {
+  color: var(--text);
+}
+.cloud-timeline-range button.active {
+  background: var(--green, #79cfe2);
+  color: #02070b;
+  font-weight: 700;
+}
+.cloud-timeline-current {
+  color: var(--text);
+  font-weight: 600;
+  flex-shrink: 0;
+  white-space: nowrap;
+  min-width: 172px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.cloud-timeline-loading {
+  font-size: 11px;
+  color: var(--amber);
+  text-align: center;
+  padding: 2px 0;
+}
+@media (max-width: 768px) {
+  .cloud-timeline {
+    bottom: 18px;
+    left: 18px;
+    right: 18px;
+    padding: 10px 12px;
+    max-height: calc(100dvh - 112px);
+    overflow-y: auto;
+    z-index: 1000;
+  }
+  .hourly-matrix-scroll { max-height: 42dvh; }
+  .cloud-summary-card { grid-template-columns: repeat(5, minmax(64px, 1fr)); overflow-x: auto; }
+}
+
+.cloud-timeline {
+  flex-basis: 112px;
+  max-height: 112px;
+  padding: 10px 18px 12px;
+  gap: 8px;
+}
+.cloud-timeline.is-collapsed {
+  flex-basis: 112px;
+  max-height: 112px;
+}
+.cloud-timeline.is-expanded {
+  flex-basis: min(33dvh, 420px);
+  max-height: min(33dvh, 420px);
+}
+.cloud-timeline-bar {
+  display: grid;
+  grid-template-columns: minmax(110px, auto) 44px minmax(160px, 1fr) auto minmax(110px, auto) auto;
+  min-height: 44px;
+  gap: 8px;
+  align-items: center;
+}
+.cloud-timeline-current {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.cloud-timeline-data-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(165, 205, 216, .16);
+  border-radius: var(--radius-sm);
+  background: rgba(12, 30, 39, .68);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.cloud-timeline-data-card b {
+  color: var(--green-soft);
+  font-weight: 700;
+}
+.cloud-timeline-data-card span {
+  color: var(--text);
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+}
+.cloud-timeline-data-card small {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.cloud-observation-note {
+  padding: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+@media (max-width: 900px) and (min-width: 769px) {
+  .cloud-timeline-bar {
+    grid-template-columns: minmax(100px, auto) 44px minmax(120px, 1fr) minmax(92px, auto) auto;
+  }
+  .cloud-timeline-range { display: none; }
+}
+
+@media (max-width: 768px) {
+  .cloud-timeline {
+    flex-basis: 112px;
+    max-height: 112px;
+    padding-inline: 12px;
+  }
+  .cloud-timeline.is-collapsed {
+    flex-basis: 112px;
+    max-height: 112px;
+  }
+  .cloud-timeline-bar {
+    grid-template-columns: auto 44px minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title play current toggle"
+      "slider slider slider slider";
+    row-gap: 2px;
+  }
+  .cloud-timeline-title { grid-area: title; min-width: 82px; }
+  .cloud-timeline-play { grid-area: play; }
+  .cloud-timeline-current { grid-area: current; max-width: 31vw; }
+  .cloud-timeline-toggle { grid-area: toggle; min-width: 76px; }
+  .cloud-timeline-data-card { font-size: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-timeline { transition: none; }
+}
+.cloud-timeline-play:disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+
+.cloud-timeline {
+  position: relative;
+  inset: auto;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  max-width: none;
+  flex: 0 1 min(29dvh, 360px);
+  min-height: 64px;
+  max-height: min(29dvh, 360px);
+  padding: 10px 18px 12px;
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+  background: linear-gradient(180deg, rgba(6, 17, 24, .98), rgba(4, 16, 26, .96));
+  box-shadow: 0 -14px 36px rgba(0, 0, 0, .32);
+  overflow: hidden;
+  z-index: var(--z-panel);
+  transition: max-height 200ms ease, flex-basis 200ms ease;
+}
+.cloud-timeline.is-collapsed {
+  flex-basis: 64px;
+  max-height: 64px;
+}
+.cloud-timeline.is-expanded {
+  max-height: min(29dvh, 360px);
+}
+.cloud-timeline-bar {
+  min-height: 44px;
+  gap: 10px;
+  padding: 0;
+}
+.cloud-timeline-title {
+  display: flex;
+  min-width: 132px;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: auto;
+  line-height: 1.35;
+}
+.cloud-timeline-title strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+.cloud-timeline-toggle {
+  display: inline-flex;
+  min-width: 92px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--green-soft);
+  background: rgba(12, 30, 39, .72);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
+}
+.cloud-timeline-toggle:hover,
+.cloud-timeline-toggle:focus-visible {
+  border-color: var(--green);
+  color: var(--text);
+  background: rgba(121, 207, 226, .14);
+}
+.cloud-timeline-body {
+  min-height: 0;
+  padding: 2px 2px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.cloud-timeline-body::-webkit-scrollbar,
+.hourly-matrix-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.cloud-timeline-body::-webkit-scrollbar-thumb,
+.hourly-matrix-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(151, 211, 225, .28);
+}
+.cloud-summary-card {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 8px;
+  margin: 6px 0 10px;
+}
+.cloud-summary-card span {
+  min-height: 58px;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.cloud-summary-card b {
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.cloud-night-tabs {
+  min-height: 40px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+.cloud-night-tabs button {
+  min-height: 36px;
+  padding: 7px 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
+}
+.hourly-matrix {
+  margin-top: 10px;
+  border-color: var(--line-strong);
+  border-radius: 12px;
+  background: rgba(6, 17, 24, .76);
+}
+.hourly-matrix-head {
+  min-height: 54px;
+  gap: 16px;
+  padding: 11px 14px 9px;
+}
+.hourly-matrix-head h3 {
+  margin-top: 3px;
+  font-size: 15px;
+  line-height: 1.4;
+  letter-spacing: .03em;
+}
+.hourly-matrix-scroll {
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: visible;
+  overscroll-behavior-inline: contain;
+}
+.hourly-matrix table {
+  min-width: 960px;
+}
+.hourly-matrix th,
+.hourly-matrix td {
+  line-height: 1.35;
+}
+.hourly-matrix thead th:first-child,
+.hourly-matrix tbody th {
+  width: 122px;
+  min-width: 122px;
+  padding: 9px 12px;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+.hourly-matrix tbody th {
+  font-size: 13px;
+}
+.hourly-matrix th small,
+.hourly-matrix tbody th small {
+  margin-top: 3px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.hourly-matrix-time,
+.hourly-matrix td button {
+  min-height: 44px;
+  padding: 8px 6px;
+  line-height: 1.35;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.hourly-matrix-time small {
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.hourly-matrix-legend {
+  gap: 8px 18px;
+  min-height: 38px;
+  align-items: center;
+  padding: 9px 12px;
+  line-height: 1.4;
+}
+
+@media (max-width: 1200px) {
+  .cloud-summary-card {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .cloud-timeline {
+    flex-basis: 72px;
+    max-height: 29dvh;
+    padding: 9px 12px 10px;
+  }
+  .cloud-timeline.is-collapsed {
+    flex-basis: 72px;
+    max-height: 72px;
+  }
+  .cloud-timeline.is-expanded {
+    max-height: 29dvh;
+  }
+  .cloud-timeline-bar {
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .cloud-timeline-title {
+    min-width: 100px;
+  }
+  .cloud-timeline-current {
+    max-width: 34vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cloud-timeline-toggle {
+    min-width: 88px;
+    padding-inline: 8px;
+  }
+  .cloud-timeline-body {
+    max-height: calc(29dvh - 78px);
+  }
+  .cloud-summary-card {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hourly-matrix table {
+    min-width: 960px;
+  }
+}
+.cloud-timeline {
+  flex: 0 0 min(29dvh, 360px);
+}
+.cloud-timeline.is-collapsed {
+  flex-basis: 64px;
+}
+.cloud-timeline.is-expanded {
+  flex-basis: min(29dvh, 360px);
+}
+.cloud-timeline,
+.cloud-timeline.is-collapsed {
+  flex-basis: 112px;
+  max-height: 112px;
+}
+.cloud-timeline.is-expanded {
+  flex-basis: min(33dvh, 420px);
+  max-height: min(33dvh, 420px);
+}
+.cloud-timeline-bar {
+  display: grid;
+  grid-template-columns: minmax(110px, auto) 44px minmax(160px, 1fr) auto minmax(110px, auto) auto;
+  min-height: 44px;
+  gap: 8px;
+  align-items: center;
+}
+.cloud-timeline-current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cloud-timeline-data-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(165, 205, 216, .16);
+  border-radius: var(--radius-sm);
+  background: rgba(12, 30, 39, .68);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.cloud-timeline-data-card b { color: var(--green-soft); font-weight: 700; }
+.cloud-timeline-data-card span { color: var(--text); font-family: var(--font-data); font-variant-numeric: tabular-nums; }
+.cloud-timeline-data-card small { flex: 1 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-observation-note { padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); color: var(--muted); line-height: 1.5; }
+.hourly-matrix-scroll {
+  max-height: min(240px, 22dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.hourly-matrix-scroll:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+@media (max-width: 900px) and (min-width: 769px) {
+  .cloud-timeline-bar { grid-template-columns: minmax(100px, auto) 44px minmax(120px, 1fr) minmax(92px, auto) auto; }
+  .cloud-timeline-range { display: none; }
+}
+@media (max-width: 768px) {
+  .cloud-timeline,
+  .cloud-timeline.is-collapsed { flex-basis: 112px; max-height: 112px; padding-inline: 12px; }
+  .cloud-timeline-bar {
+    grid-template-columns: auto 44px minmax(0, 1fr) auto;
+    grid-template-areas: "title play current toggle" "slider slider slider slider";
+    row-gap: 2px;
+  }
+  .cloud-timeline-title { grid-area: title; min-width: 82px; }
+  .cloud-timeline-play { grid-area: play; }
+  .cloud-timeline-current { grid-area: current; max-width: 31vw; }
+  .cloud-timeline-toggle { grid-area: toggle; min-width: 76px; }
+  .cloud-timeline-data-card { font-size: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cloud-timeline { transition: none; }
+}
+/* src/app/theme-unified.css */
+.cloud-night-tabs button {
+  min-height: var(--control-height);
+  border-radius: var(--radius-control);
+  transition:
+    color var(--transition),
+    border-color var(--transition),
+    background-color var(--transition),
+    box-shadow var(--transition);
+}
+.cloud-night-tabs button:hover {
+  border-color: var(--surface-border-strong);
+  background-color: rgba(121, 207, 226, 0.08);
+  color: var(--observation-strong);
+}
+.cloud-timeline {
+  background:
+    linear-gradient(180deg, rgba(7, 24, 33, 0.96), rgba(3, 12, 18, 0.98));
+  box-shadow: 0 -16px 44px rgba(0, 0, 0, 0.24);
+}
+.hourly-matrix {
+  border-color: var(--surface-border-strong);
+  background: linear-gradient(180deg, rgba(8, 26, 35, 0.96), rgba(4, 15, 22, 0.96));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
+}
+.hourly-matrix-head h3,
+.hourly-matrix-time,
+.hourly-matrix td button {
+  color: var(--text);
+}
+.hourly-matrix-status {
+  color: var(--moonlight);
+}
+.hourly-matrix th,
+.hourly-matrix td {
+  border-right-color: var(--surface-border);
+  border-bottom-color: var(--surface-border);
+}
+.hourly-matrix thead th,
+.hourly-matrix thead th:first-child {
+  background: #0b222c;
+  color: var(--observation-strong);
+}
+.hourly-matrix tbody th {
+  background: #071821;
+  color: #dbe9eb;
+}
+.hourly-matrix th small,
+.hourly-matrix tbody th small,
+.hourly-matrix-time small,
+.hourly-matrix-legend {
+  color: var(--muted);
+}
+.hourly-matrix th.selected,
+.hourly-matrix td.selected {
+  box-shadow: inset 0 0 0 2px var(--observation);
+}
+.hourly-matrix td button:hover,
+.hourly-matrix td button:focus-visible,
+.hourly-matrix-time:hover,
+.hourly-matrix-time:focus-visible {
+  background: var(--surface-highlight);
+}
+.hourly-matrix td.cloud {
+  background: linear-gradient(90deg, rgba(121, 207, 226, 0.06), rgba(121, 207, 226, 0.12));
+}
+.hourly-matrix td.cloud::before,
+.legend-swatch.cloud {
+  background: var(--observation);
+}
+.hourly-matrix td.temperature::before,
+.legend-swatch.temperature {
+  background: var(--moonlight);
+}
+.hourly-matrix td.precipitation::before,
+.legend-swatch.precipitation {
+  background: var(--danger-soft);
+}
+.cloud-night-tabs button {
+  border-color: var(--surface-border);
+  color: var(--muted);
+  background: rgba(7, 24, 33, 0.82);
+}
+.cloud-night-tabs button.active,
+.cloud-night-tabs button:hover {
+  border-color: var(--observation);
+  color: var(--observation-strong);
+  background: var(--surface-highlight);
+}
+.cloud-summary-card span {
+  background: rgba(4, 16, 23, 0.56);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cloud-night-tabs button {
+    transition: none;
+  }
+}
+/* src/components/workspace/workspace-shell.css */
+.workspace-shell .cloud-timeline {
+  overflow: visible;
+}
+@media (min-width: 1200px) {
+  .workspace-shell .cloud-timeline-bar {
+    display: flex;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .workspace-shell .cloud-timeline-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .workspace-shell .cloud-timeline-speed,
+  .workspace-shell .cloud-timeline-range {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+  .workspace-shell .cloud-timeline-range button {
+    white-space: nowrap;
+    line-height: max(21px, 1.5em);
+  }
+  .workspace-shell .cloud-track {
+    flex: 1 1 6em;
+    min-width: min(100%, 6em);
+    /* Reserve the date label and active tick rows while times are loading. */
+    min-block-size: 74px;
+  }
+  .workspace-shell .cloud-timeline-current {
+    /* Normal 14px text keeps its 21px row; enlarged glyphs grow the toolbar. */
+    line-height: max(21px, 1.5em);
+    flex: 0 0 auto;
+    max-width: 100%;
+    margin-left: auto;
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+  .workspace-shell .cloud-timeline-data-card { flex-shrink: 0; }
+  .workspace-shell .cloud-timeline.is-collapsed {
+    flex: 0 0 auto;
+    max-height: none;
+  }
+}
+.workspace-shell .cloud-track-seg { flex: 0 0 auto; min-width: max-content; }
+.workspace-shell .cloud-tick { flex: 1 0 auto; }
+.workspace-shell .cloud-timeline-toggle {
+  position: absolute;
+  z-index: 4;
+  top: -22px;
+  left: 50%;
+  min-width: 164px;
+  min-height: 44px;
+  border-color: var(--observation);
+  border-radius: 999px;
+  background: var(--night-2);
+  box-shadow: 0 -8px 22px rgba(0, 0, 0, 0.24);
+  transform: translateX(-50%);
+}
+@media (min-width: 1200px) {
+  .workspace-shell .cloud-timeline-toggle {
+    position: static;
+    inset: auto;
+    flex: 0 0 auto;
+    max-width: 100%;
+    box-shadow: none;
+    transform: none;
+  }
+}
+.workspace-shell .cloud-timeline.is-expanded {
+  flex-basis: min(42dvh, 480px);
+  max-height: min(42dvh, 480px);
+}
+.workspace-shell .cloud-timeline-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 1023px) {
+
+  .workspace-shell .cloud-timeline-toggle {
+    position: static;
+    min-width: 76px;
+    box-shadow: none;
+    transform: none;
+  }
+}
+/* src/app/mobile-document-scroll.css */
+@media (max-width: 1199px) {
+
+  .workspace-shell .cloud-timeline,
+  .workspace-shell .cloud-timeline.is-expanded { flex: none; max-height: none; }
+  .workspace-shell .cloud-timeline-body { max-height: none; overflow: visible; }
+  .workspace-shell .cloud-timeline-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 48px minmax(80px, 1fr);
+    grid-template-areas: "title play toggle" "current current current" "speed range range" "track track track";
+    gap: 8px;
+  }
+  .workspace-shell .cloud-timeline-title { grid-area: title; min-width: 0; }
+  .workspace-shell .cloud-timeline-play { grid-area: play; min-width: 48px; min-height: 48px; }
+  .workspace-shell .cloud-timeline-toggle {
+    grid-area: toggle;
+    position: static;
+    inset: auto;
+    transform: none;
+    min-width: 0;
+    min-height: 48px;
+    white-space: normal;
+    box-shadow: none;
+  }
+  .workspace-shell .cloud-timeline-speed { grid-area: speed; }
+  .workspace-shell .cloud-timeline-range { grid-area: range; display: flex; }
+  .workspace-shell .cloud-timeline-range button { flex: 1; min-width: 0; min-height: 48px; white-space: nowrap; }
+  .workspace-shell .cloud-timeline-current { grid-area: current; max-width: none; white-space: normal; }
+  .workspace-shell .cloud-track { grid-area: track; min-width: 0; width: 100%; }
+  .workspace-shell .cloud-timeline-data-card small { white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+  .workspace-shell .cloud-night-tabs { flex-wrap: wrap; overflow: visible; }
+  .workspace-shell .cloud-night-tabs button { min-height: 48px; }
+}

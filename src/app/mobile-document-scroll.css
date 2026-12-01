@@ -158,36 +158,6 @@
   .fireglow-root .fireglow-note,
   .forecast-availability { position: static; max-width: 100%; overflow-wrap: anywhere; }
 
-  .workspace-shell .cloud-timeline,
-  .workspace-shell .cloud-timeline.is-expanded { flex: none; max-height: none; }
-  .workspace-shell .cloud-timeline-body { max-height: none; overflow: visible; }
-  .workspace-shell .cloud-timeline-bar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 48px minmax(80px, 1fr);
-    grid-template-areas: "title play toggle" "current current current" "speed range range" "track track track";
-    gap: 8px;
-  }
-  .workspace-shell .cloud-timeline-title { grid-area: title; min-width: 0; }
-  .workspace-shell .cloud-timeline-play { grid-area: play; min-width: 48px; min-height: 48px; }
-  .workspace-shell .cloud-timeline-toggle {
-    grid-area: toggle;
-    position: static;
-    inset: auto;
-    transform: none;
-    min-width: 0;
-    min-height: 48px;
-    white-space: normal;
-    box-shadow: none;
-  }
-  .workspace-shell .cloud-timeline-speed { grid-area: speed; }
-  .workspace-shell .cloud-timeline-range { grid-area: range; display: flex; }
-  .workspace-shell .cloud-timeline-range button { flex: 1; min-width: 0; min-height: 48px; white-space: nowrap; }
-  .workspace-shell .cloud-timeline-current { grid-area: current; max-width: none; white-space: normal; }
-  .workspace-shell .cloud-track { grid-area: track; min-width: 0; width: 100%; }
-  .workspace-shell .cloud-timeline-data-card small { white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
-  .workspace-shell .cloud-night-tabs { flex-wrap: wrap; overflow: visible; }
-  .workspace-shell .cloud-night-tabs button { min-height: 48px; }
-
   /* Sheets scroll internally; the document is locked only while a sheet is open. */
   .mobile-map-panel-dock:not(.is-open) { overflow: clip; }
   .mobile-map-panel-dock.is-open { position: fixed; inset: 0; z-index: 2800; }
@@ -223,17 +193,6 @@
     backdrop-filter: none;
   }
   .mobile-map-panel-rail button { min-width: 48px; font-size: 12px; }
-  .mobile-map-panel-dock:not(.is-open) > .detail-restore {
-    position: absolute;
-    top: auto;
-    right: 8px;
-    bottom: 40px;
-    left: auto;
-    min-width: 64px;
-    height: 48px;
-    min-height: 48px;
-    transform: none;
-  }
   .map-scroll-control {
     background: var(--panel);
     color: var(--text);

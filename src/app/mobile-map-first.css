@@ -19,10 +19,10 @@
     position: relative;
     z-index: 70;
     display: flex;
-    flex: 0 0 48px;
+    flex: 0 0 auto;
     align-items: center;
     width: 100%;
-    height: 48px;
+    height: auto;
     min-height: 48px;
     padding: 0 max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left));
     gap: 0;
@@ -76,7 +76,7 @@
     gap: 6px;
   }
   .app-header .app-header-controls-empty { display: none; }
-  .app-header .event-status { display: flex; align-items: center; min-width: 0; width: 100%; padding: 0; gap: 7px; font-size: 13px; white-space: nowrap; }
+.app-header .event-status { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; width: 100%; padding: 0; gap: 7px; row-gap: 0; font-size: 13px; white-space: normal; }
   .app-header .event-status em,
   .app-header .source-button { display: none; }
   .app-header .event-status b { font-size: 13px; }
@@ -325,7 +325,6 @@
   }
   .mobile-sheet-version:focus-visible { outline: 2px solid #9ee9ee; outline-offset: 2px; }
   .mobile-sheet-candidates { min-width: 0; margin-top: 12px; }
-  .mobile-sheet-candidates .candidate-leaderboard { max-height: none; overflow: visible; }
   .mobile-data-sheet-body :is(.fireglow-site-detail, .cloudsea-site-detail) {
     box-sizing: border-box; width: 100%; max-width: 100%; height: auto; max-height: none; min-height: 0; overflow: visible;
     box-shadow: none; animation: none;
@@ -462,6 +461,13 @@
     min-height: 0;
   }
 
+  /* Fill a short first screen while keeping expanded content in document flow. */
+  .app-shell.workspace-shell { min-height: var(--mobile-visual-height, 100dvh); }
+  .workspace-shell .workspace-shell-body { display: flex; flex: 1 0 auto; }
+  .workspace-shell .workspace-canvas { flex: 1 1 auto; }
+  .workspace-canvas .map-stage,
+  .workspace-canvas .map-viewport { flex: 1 0 auto; }
+
   /* Non-modal data belongs to the document. Only modal tool/filter sheets
      retain their independent scroll regions and page locks. */
   .mobile-data-sheet,
@@ -491,8 +497,6 @@
   .mobile-data-sheet-body .decision-summary .status-pill { font-size: 12px; }
   .mobile-data-sheet-body .decision-data-state,
   .mobile-data-sheet-body .decision-summary-evidence-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .mobile-data-sheet-body .panel-location-name { font-size: 15px; }
-  .mobile-data-sheet-body .metric-grid { gap: 6px; }
   .mobile-data-sheet-body .metric { padding: 7px; }
   .mobile-data-sheet-body .metric .value { font-size: 16px; margin-top: 3px; }
 

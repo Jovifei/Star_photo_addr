@@ -7,12 +7,9 @@ import type { Location } from "./types";
 
 const GALACTIC_CENTER_RA_HOURS = 17 + 45 / 60 + 40.04 / 3600;
 const GALACTIC_CENTER_DEC_DEG = -(29 + 0 / 60 + 28.1 / 3600);
-Astronomy.DefineStar(
-  Astronomy.Body.Star1,
-  GALACTIC_CENTER_RA_HOURS,
-  GALACTIC_CENTER_DEC_DEG,
-  25800,
-);
+let galacticCenterDefined = false;
+const geometryCache = new Map<string, AstronomyResult>();
+const GEOMETRY_CACHE_LIMIT = 4096;
 
 function horizontal(body: Astronomy.Body, date: Date, observer: Astronomy.Observer) {
   const equator = Astronomy.Equator(body, date, observer, true, true);
@@ -31,11 +28,19 @@ export interface AstronomyResult {
 }
 
 export function astronomyAt(date: Date, location: Location): AstronomyResult {
+  // Avoid initializing the astronomy engine in catalogue-only consumers.
+  if (!galacticCenterDefined) {
+    Astronomy.DefineStar(Astronomy.Body.Star1, GALACTIC_CENTER_RA_HOURS, GALACTIC_CENTER_DEC_DEG, 25800);
+    galacticCenterDefined = true;
+  }
   // Map-picked and geocoded locations may not have a terrain elevation yet.
   // Astronomy Engine requires a finite observer height; using sea level for
   // the geometric calculation is safe, while callers continue to preserve
   // the original unknown elevation for display and later enrichment.
   const elevation = location.elevation != null && Number.isFinite(location.elevation) ? location.elevation : 0;
+  const key = `${date.getTime()}|${location.latitude}|${location.longitude}|${elevation}`;
+  const cached = geometryCache.get(key);
+  if (cached) return { ...cached };
   const observer = new Astronomy.Observer(
     location.latitude,
     location.longitude,
@@ -46,7 +51,7 @@ export function astronomyAt(date: Date, location: Location): AstronomyResult {
   const galacticCenter = horizontal(Astronomy.Body.Star1, date, observer);
   const illumination = Astronomy.Illumination(Astronomy.Body.Moon, date);
   const moonPhaseAngle = Astronomy.MoonPhase(date);
-  return {
+  const result = {
     sunAltitude: sun.altitude,
     sunAzimuth: sun.azimuth,
     moonAltitude: moon.altitude,
@@ -56,6 +61,9 @@ export function astronomyAt(date: Date, location: Location): AstronomyResult {
     galacticAltitude: galacticCenter.altitude,
     galacticAzimuth: galacticCenter.azimuth,
   };
+  geometryCache.set(key, result);
+  if (geometryCache.size > GEOMETRY_CACHE_LIMIT) geometryCache.delete(geometryCache.keys().next().value!);
+  return { ...result };
 }
 
 export function moonPhaseName(fraction: number, phaseAngle: number): string {

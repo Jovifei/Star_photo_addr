@@ -15,14 +15,14 @@ import CloudTimeline from "@/components/CloudTimeline";
 import RecommendationQuickControls from "@/components/RecommendationQuickControls";
 import ObservingMapControl from "@/components/ObservingMapControl";
 
-function Harness({ start = "2026-10-05T12:00", night = "2026-10-05", omit = "", sourceStart = "2026-10-05T00:00" }: { start?: string; night?: string; omit?: string; sourceStart?: string }) {
+function Harness({ start = "2026-10-05T12:00", night = "2026-10-05", omit = "", sourceStart = "2026-10-05T00:00", hidden = false, active }: { start?: string; night?: string; omit?: string; sourceStart?: string; hidden?: boolean; active?: string }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [state, setState] = useState(() => ({
     forecastWindowStart: start,
     selectedNight: night,
     selectedLocation: null,
     mapWorkspace: "tonight",
-    cloudState: { ...DEFAULT_CLOUD_STATE, model: "icon", range: 7, activeForecastTime: start } as CloudState,
+    cloudState: { ...DEFAULT_CLOUD_STATE, model: "icon", range: 7, activeForecastTime: active ?? start } as CloudState,
     forecast: {
       hourly: forecastTimeWindow(sourceStart, 240).filter(time => time !== omit).map(time => ({ time, ...(time === "2026-10-05T20:00" ? { cloudCover: 25 } : {}) })),
       metadata: { model: "icon", stale: false },
@@ -41,7 +41,7 @@ function Harness({ start = "2026-10-05T12:00", night = "2026-10-05", omit = "", 
   store.current = { state, setCloud, selectNight, setRecommendationThreshold: () => undefined, setRecommendedOnly: () => undefined } as unknown as StoreValue;
   return createElement(Fragment, null,
     createElement(RecommendationQuickControls),
-    createElement(CloudTimeline),
+    createElement(CloudTimeline, { hidden }),
     createElement("button", { onClick: () => setSettingsOpen(true) }, "open settings"),
     settingsOpen && createElement<{ docked?: boolean }>(ObservingMapControl, { docked: true }),
     createElement("output", { "data-testid": "selected-hour" }, state.cloudState.activeForecastTime),
@@ -50,7 +50,10 @@ function Harness({ start = "2026-10-05T12:00", night = "2026-10-05", omit = "", 
 
 afterEach(() => { cleanup(); store.current = null; localStorage.clear(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-async function settle() { await act(async () => { await Promise.resolve(); }); }
+async function settle(waitForTimeline = true) {
+  await act(async () => { await Promise.resolve(); });
+  if (waitForTimeline) await screen.findByRole("region", { name: "逐小时预报时间工作台" });
+}
 
 function mockSnapshots() {
   vi.stubGlobal("fetch", vi.fn(async (input: string) => {
@@ -60,6 +63,18 @@ function mockSnapshots() {
 }
 
 describe("shared forecast selection boundary", () => {
+  it("keeps the map clock controller active while its mobile presentation is hidden", async () => {
+    const view = render(createElement(Harness, { hidden: true, active: "2026-10-05T00:00" }));
+    await settle(false);
+    expect(screen.getByTestId("selected-hour").textContent).toBe("2026-10-05T12:00");
+    expect(view.container.querySelector<HTMLElement>(".cloud-timeline")?.hidden).toBe(true);
+    expect(view.container.querySelector(".cloud-tick")).toBeNull();
+    view.rerender(createElement(Harness, { hidden: false }));
+    await settle();
+    expect(view.container.querySelector(".cloud-timeline")?.getAttribute("data-active-time")).toBe("2026-10-05T12:00");
+    expect(view.container.querySelector(".cloud-tick")).not.toBeNull();
+  });
+
   it("does not offer a previous-night 00:00 tick in the current 12:00 forward window", async () => {
     const { container } = render(createElement(Harness));
     await settle();
@@ -221,10 +236,10 @@ describe("shared forecast selection boundary", () => {
         createElement("button", { onClick: () => setCloud({ activeForecastTime: "2026-10-06T00:00" }) }, "select another hour"));
     }
     render(createElement(actual.StoreProvider, { initialNow: "2026-10-05T04:00:00Z", children: createElement(ClockProbe) }));
-    await settle();
+    await settle(false);
     expect(JSON.parse(screen.getByTestId("clock").textContent!)).toEqual({ start: "2026-10-05T13:00", active: preselected ? "2026-10-04T00:00" : "2026-10-05T13:00", night: preselected ? "2026-10-03" : "2026-10-05" });
     fireEvent.click(screen.getByRole("button", { name: "select another hour" }));
-    await settle();
+    await settle(false);
     expect(JSON.parse(screen.getByTestId("clock").textContent!).start).toBe("2026-10-05T13:00");
   });
 });

@@ -30,11 +30,37 @@ export default function ForecastAvailability() {
     return () => clearTimeout(timer);
   }, [coolingDown]);
 
+  const retryButton = location ? (
+    <button
+      type="button"
+      className="text-button"
+      disabled={coolingDown}
+      title={coolingDown ? "刚请求过该地点，请稍候再试" : undefined}
+      onClick={() => {
+        setCoolingDown(true);
+        void sampleAt(location.latitude, location.longitude, location.elevation ?? undefined, location.name, undefined, true);
+      }}
+    >
+      <RefreshCw size={12} aria-hidden="true" />
+      {coolingDown ? "稍候可重试" : "重试"}
+    </button>
+  ) : null;
+
   if (state.loading && !availability.error) {
     return (
       <p className="forecast-availability" role="status" data-testid="forecast-availability" data-tone="loading">
         <RefreshCw size={12} className="spin" aria-hidden="true" />
         正在读取该地点的逐小时预报…
+      </p>
+    );
+  }
+
+  if (availability.freshnessStatus) {
+    return (
+      <p className="forecast-availability stale" role="status" data-testid="forecast-availability" data-tone="stale">
+        <b>{availability.freshnessStatus === "expired" ? "天气资料已过期" : "天气来源时间待核"}</b>
+        <span>{availability.error ? `原因：${availability.error}；` : ""}评分暂缓，原始来源时间保持可查。</span>
+        {retryButton}
       </p>
     );
   }
@@ -68,28 +94,7 @@ export default function ForecastAvailability() {
             </span>
           </>
         )}
-        {location ? (
-          <button
-            type="button"
-            className="text-button"
-            disabled={coolingDown}
-            title={coolingDown ? "刚请求过该地点，请稍候再试" : undefined}
-            onClick={() => {
-              setCoolingDown(true);
-              void sampleAt(
-                location.latitude,
-                location.longitude,
-                location.elevation ?? undefined,
-                location.name,
-                undefined,
-                true,
-              );
-            }}
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-            {coolingDown ? "稍候可重试" : "重试"}
-          </button>
-        ) : null}
+        {retryButton}
       </p>
     );
   }

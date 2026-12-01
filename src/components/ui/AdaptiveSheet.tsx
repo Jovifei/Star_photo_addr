@@ -45,6 +45,7 @@ export default function AdaptiveSheet({
   testId?: string;
 }) {
   const sheetRef = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
   const mounted = useSyncExternalStore(subscribeToMount, clientSnapshot, serverSnapshot);
 
   useEffect(() => {
@@ -93,7 +94,10 @@ export default function AdaptiveSheet({
   }, [id, mounted, onClose, open]);
 
   useEffect(() => {
-    if (!mounted || open) return;
+    if (!mounted) return;
+    const closing = wasOpen.current && !open;
+    wasOpen.current = open;
+    if (!closing) return;
     const trigger = triggerRef.current;
     if (!trigger) return;
     const frame = window.requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
@@ -116,6 +120,7 @@ export default function AdaptiveSheet({
         role="dialog"
         aria-modal={open ? true : undefined}
         aria-hidden={!open}
+        style={open ? undefined : { contentVisibility: "hidden" }}
         aria-label={title}
         data-testid={testId}
         data-adaptive-sheet="true"

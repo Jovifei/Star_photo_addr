@@ -2,26 +2,33 @@
 
 import L from "leaflet";
 import { Marker, Tooltip, useMap, type MarkerProps } from "react-leaflet";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
+import { useDataExpiry } from "@/hooks/useDataExpiry";
+import { MAX_FORECAST_AGE_MS, observationSnapshotIssue } from "@/lib/forecastIntegrity";
 import {
   OBSERVING_SITES,
   observingSiteToLocation,
   recommendationColor,
   snapshotScoreAtTime,
-} from "@/lib/observingSites";
+} from "@/lib/observingSitePresentation";
 import { filterSitesByBortleLevels } from "@/lib/bortleFilters";
 import { scoreDateForForecastTime } from "@/lib/nighttime";
 import { siteBortleColor } from "@/components/BortleFilterBar";
 import type { ObservationSnapshot } from "@/lib/types";
 
-function markerIcon(color: string, selected: boolean, bortle: number): L.DivIcon {
-  return L.divIcon({
+const MARKER_BATCH_SIZE = 16;
+
+function markerIcon() {
+  const dot = document.createElement("span");
+  dot.className = "observing-site-dot";
+  const icon = L.divIcon({
     className: "observing-site-marker",
     iconSize: [28, 28],
     iconAnchor: [14, 14],
-    html: `<span class="observing-site-dot" data-bortle="${bortle}" style="--site-color:${color};--site-scale:${selected ? "1.28" : "1"}"></span>`,
+    html: dot,
   });
+  return { icon, dot };
 }
 
 interface TouchGestureTracker {
@@ -71,12 +78,20 @@ function subscribeTouchGestureTracker(document: Document) {
   };
 }
 
-export function ObservingSiteMarker({ color, selected, bortle, ...props }: Omit<MarkerProps, "icon"> & {
+export function ObservingSiteMarker({ color, selected, bortle, position, ...props }: Omit<MarkerProps, "icon"> & {
   color: string; selected: boolean; bortle: number;
 }) {
-  // One icon belongs to this mounted marker. Unrelated grid/store renders
-  // keep its DOM intact; actual visual changes replace it. No global cache.
-  const icon = useMemo(() => markerIcon(color, selected, bortle), [color, selected, bortle]);
+  // Keep the touch target even when a snapshot recolors the whole catalog.
+  const { icon, dot } = useMemo(() => markerIcon(), []);
+  const point = L.latLng(position);
+  const stablePosition = useMemo(() => L.latLng(point.lat, point.lng, point.alt), [point.lat, point.lng, point.alt]);
+  const dotRef = useRef(dot);
+  useLayoutEffect(() => {
+    const dot = dotRef.current;
+    dot.dataset.bortle = String(bortle);
+    dot.style.setProperty("--site-color", color);
+    dot.style.setProperty("--site-scale", selected ? "1.28" : "1");
+  }, [color, selected, bortle]);
   const markerRef = useRef<L.Marker | null>(null);
   const lastTouch = useRef<number | null>(null);
   useEffect(() => {
@@ -148,13 +163,37 @@ export function ObservingSiteMarker({ color, selected, bortle, ...props }: Omit<
       touchTracker.unsubscribe();
     };
   }, [icon]);
-  return <Marker {...props} ref={markerRef} icon={icon} />;
+  return <Marker {...props} ref={markerRef} icon={icon} position={stablePosition} />;
 }
+
+type CatalogSite = (typeof OBSERVING_SITES)[number];
+const CatalogSiteMarker = memo(function CatalogSiteMarker({ site, color, selected, onSelect }: {
+  site: CatalogSite; color: string; selected: boolean; onSelect: (site: CatalogSite) => void;
+}) {
+  return <ObservingSiteMarker position={[site.latitude, site.longitude]} color={color} selected={selected}
+    bortle={site.bortle} title={site.name} eventHandlers={{ click: () => onSelect(site) }}>
+    {selected && <Tooltip permanent direction="top" offset={[0, -12]} opacity={0.94}>
+      <span className="observing-site-label">{site.name}</span>
+    </Tooltip>}
+  </ObservingSiteMarker>;
+});
 
 export default function ObservingSitesLayer() {
   const { state, selectLocation } = useStore();
   const map = useMap();
+  const selectLocationRef = useRef(selectLocation);
+  useLayoutEffect(() => { selectLocationRef.current = selectLocation; }, [selectLocation]);
+  const selectSite = useCallback((site: CatalogSite) => {
+    void selectLocationRef.current(observingSiteToLocation(site));
+    map.flyTo([site.latitude, site.longitude], Math.max(7, map.getZoom()), { duration: 0.45 });
+  }, [map]);
   const [snapshot, setSnapshot] = useState<ObservationSnapshot | null>(null);
+  const snapshotDeadlines = useMemo(() => [snapshot?.generatedAt, snapshot?.sourceFetchedAt].flatMap((timestamp) => {
+    if (typeof timestamp !== "string" || !/(Z|[+-]\d{2}:\d{2})$/i.test(timestamp)) return [];
+    const instant = Date.parse(timestamp);
+    return Number.isFinite(instant) ? [instant + MAX_FORECAST_AGE_MS + 1] : [];
+  }), [snapshot]);
+  const expiryRevision = useDataExpiry(snapshotDeadlines);
   const [snapshotStatus, setSnapshotStatus] = useState<
     "loading" | "available" | "degraded"
   >("loading");
@@ -235,8 +274,9 @@ export default function ObservingSitesLayer() {
       : null;
 
   const filteredSites = useMemo(
-    () =>
-      filterSitesByBortleLevels(OBSERVING_SITES, state.observingBortleLevels).filter((site) => {
+    () => {
+      void expiryRevision;
+      return filterSitesByBortleLevels(OBSERVING_SITES, state.observingBortleLevels).filter((site) => {
         const score = snapshotScoreAtTime(activeSnapshot, site.id);
         if (
           state.recommendedOnly &&
@@ -253,9 +293,11 @@ export default function ObservingSitesLayer() {
           return false;
         }
         return true;
-      }),
+      });
+    },
     [
       activeSnapshot,
+      expiryRevision,
       state.observingBortleLevels,
       state.recommendedOnly,
       state.recommendationThreshold,
@@ -280,9 +322,15 @@ export default function ObservingSitesLayer() {
     // result count or the browse set represented by data-observing-site-count.
     return [...filteredSites, selectedReferenceSite];
   }, [filteredSites, selectedReferenceSite]);
+  const [mountedCount, setMountedCount] = useState(MARKER_BATCH_SIZE);
+  useEffect(() => {
+    if (mountedCount >= visibleSites.length) return;
+    const frame = window.requestAnimationFrame(() => setMountedCount(count => count + MARKER_BATCH_SIZE));
+    return () => window.cancelAnimationFrame(frame);
+  }, [mountedCount, visibleSites.length]);
 
   const effectiveSnapshotStatus = activeSnapshot
-    ? snapshotStatus
+    ? observationSnapshotIssue(activeSnapshot) ? "degraded" : snapshotStatus
     : snapshotErrorKey === requestKey
       ? "degraded"
       : "loading";
@@ -293,9 +341,11 @@ export default function ObservingSitesLayer() {
     container.dataset.observingSnapshotStatus = effectiveSnapshotStatus;
   }, [effectiveSnapshotStatus, filteredSites.length, map]);
 
-  return (
-    <>
-      {visibleSites.map((site) => {
+  // Grid/loading updates do not change catalog markers. Keep their React work
+  // separate while retaining selection, filters, source expiry and score updates.
+  const markers = useMemo(() => {
+    void expiryRevision;
+    return visibleSites.map((site) => {
         const score = snapshotScoreAtTime(activeSnapshot, site.id);
         const band = score?.band ?? "unknown";
         const selected = state.selectedLocation?.id === site.id;
@@ -305,37 +355,23 @@ export default function ObservingSitesLayer() {
             ? siteBortleColor(site.bortle)
             : recommendationColor(band);
         return (
-          <ObservingSiteMarker
+          <CatalogSiteMarker
             key={site.id}
-            position={[site.latitude, site.longitude]}
+            site={site}
             color={color}
             selected={selected}
-            bortle={site.bortle}
-            title={site.name}
-            eventHandlers={{
-              click: () => {
-                void selectLocation(observingSiteToLocation(site));
-                map.flyTo(
-                  [site.latitude, site.longitude],
-                  Math.max(7, map.getZoom()),
-                  { duration: 0.45 },
-                );
-              },
-            }}
-          >
-            {selected && (
-              <Tooltip
-                permanent
-                direction="top"
-                offset={[0, -12]}
-                opacity={0.94}
-              >
-                <span className="observing-site-label">{site.name}</span>
-              </Tooltip>
-            )}
-          </ObservingSiteMarker>
+            onSelect={selectSite}
+          />
         );
-      })}
-    </>
-  );
+      });
+  }, [visibleSites, activeSnapshot, expiryRevision, state.selectedLocation?.id, state.mapWorkspace, selectSite]);
+  const mountedMarkers = markers.slice(0, mountedCount);
+  const selectedIndex = visibleSites.findIndex((site) => site.id === state.selectedLocation?.id);
+  if (selectedIndex >= mountedCount) mountedMarkers.push(markers[selectedIndex]);
+  return <>
+    {mountedMarkers}
+    {mountedCount < visibleSites.length ? <div role="status" style={{ position: "absolute", left: 8, bottom: 8, zIndex: 900, pointerEvents: "none", background: "#04101ae8", color: "#fff", padding: "3px 6px", fontSize: 12 }}>
+      点位绘制中 {mountedMarkers.length}/{visibleSites.length}
+    </div> : null}
+  </>;
 }

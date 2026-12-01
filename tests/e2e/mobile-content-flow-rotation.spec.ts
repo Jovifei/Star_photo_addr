@@ -55,4 +55,10 @@ test("compact header remains operable with measured 200% CSS text stress", async
   await page.getByTestId('mobile-filter-sheet').getByRole('button',{name:'关闭时间与地点筛选'}).click();
   await expect(page.getByRole("button", { name: "时间与地点筛选" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  const header = (await page.locator(".app-shell > .app-header").boundingBox())!;
+  const status = (await page.locator(".app-header .event-status").boundingBox())!;
+  const commandbar = (await page.locator(".workspace-commandbar").boundingBox())!;
+  expect(status.y).toBeGreaterThanOrEqual(header.y);
+  expect(status.y + status.height).toBeLessThanOrEqual(header.y + header.height + 1);
+  expect(header.y + header.height).toBeLessThanOrEqual(commandbar.y + 1);
 });

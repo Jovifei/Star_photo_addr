@@ -69,7 +69,11 @@ test("failed refresh preserves the same labelled snapshot in map, list and detai
   if (!mobile) await expect(page.locator('.fireglow-panel-head')).toContainText('数据已降级');
   await expect(scoreLabel).toHaveText('72/100');
   await (mobile ? page.locator('.mobile-sheet-ranking button').first() : page.locator('.fireglow-list button').first()).click();
-  if (mobile) await expandMobileDataSheet(page);
+  if (mobile) {
+    await expect(page.locator('.mobile-data-sheet-location')).toHaveText('阿里暗夜公园');
+    await expect(page.getByTestId('mobile-data-sheet')).toHaveAttribute('data-level', 'half');
+    await expandMobileDataSheet(page);
+  }
   if (mobile) await expect(page.locator('.mobile-data-sheet-copy strong')).toHaveText('刷新失败 · 不作推荐');
   await expect(page.locator('.fg-detail-data-status')).toContainText('数据已降级');
   await page.getByRole('button',{name:'关闭火烧云详情舱'}).click();
@@ -81,7 +85,13 @@ test("failed refresh preserves the same labelled snapshot in map, list and detai
     await expect(page.locator('.fireglow-panel-head')).not.toContainText('数据已降级');
   }
   await (mobile ? page.locator('.mobile-sheet-ranking button').first() : page.locator('.fireglow-list button').first()).click();
-  if (mobile) await expandMobileDataSheet(page);
+  if (mobile) {
+    // Wait for this selection's auto-half receipt; the previous selection may
+    // still expose full before React commits the new point.
+    await expect(page.locator('.mobile-data-sheet-location')).toHaveText('阿里暗夜公园');
+    await expect(page.getByTestId('mobile-data-sheet')).toHaveAttribute('data-level', 'half');
+    await expandMobileDataSheet(page);
+  }
   await expect(page.locator('.fg-detail-data-status')).toHaveCount(0);
   await expect(page.locator('.fg-hero-score-number')).toHaveText('81/100');
 });

@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import type { Map as LeafletMap } from "leaflet";
 import type { RefObject } from "react";
 import MapBoundaryStatus from "@/components/MapBoundaryStatus";

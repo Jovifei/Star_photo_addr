@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { ChevronLeft, ChevronRight } from "lucide-react";
 
 /** Expand / collapse button for the observation detail panel. */

@@ -211,23 +211,17 @@ export function bilinearInterpolate(
   const y1 = Math.min(rows - 1, y0 + 1);
   const tx = x - x0;
   const ty = y - y0;
-  const corners = [
-    { value: values[y0 * cols + x0], weight: (1 - tx) * (1 - ty) },
-    { value: values[y0 * cols + x1], weight: tx * (1 - ty) },
-    { value: values[y1 * cols + x0], weight: (1 - tx) * ty },
-    { value: values[y1 * cols + x1], weight: tx * ty },
-  ].filter(
-    (corner) =>
-      typeof corner.value === "number" && Number.isFinite(corner.value),
-  );
-  if (!corners.length) return null;
-  const totalWeight = corners.reduce((sum, corner) => sum + corner.weight, 0);
-  return totalWeight > 0
-    ? corners.reduce(
-        (sum, corner) => sum + (corner.value as number) * corner.weight,
-        0,
-      ) / totalWeight
-    : null;
+  const v0 = values[y0 * cols + x0], w0 = (1 - tx) * (1 - ty);
+  const v1 = values[y0 * cols + x1], w1 = tx * (1 - ty);
+  const v2 = values[y1 * cols + x0], w2 = (1 - tx) * ty;
+  const v3 = values[y1 * cols + x1], w3 = tx * ty;
+  let totalWeight = 0;
+  let weightedSum = 0;
+  if (typeof v0 === "number" && Number.isFinite(v0)) { totalWeight += w0; weightedSum += v0 * w0; }
+  if (typeof v1 === "number" && Number.isFinite(v1)) { totalWeight += w1; weightedSum += v1 * w1; }
+  if (typeof v2 === "number" && Number.isFinite(v2)) { totalWeight += w2; weightedSum += v2 * w2; }
+  if (typeof v3 === "number" && Number.isFinite(v3)) { totalWeight += w3; weightedSum += v3 * w3; }
+  return totalWeight > 0 ? weightedSum / totalWeight : null;
 }
 
 /** Resolve the display clock once; a grid point never owns the selected-point timezone. */

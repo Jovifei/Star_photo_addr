@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import type { Map as LeafletMap } from "leaflet";
 import {
   ChevronDown,
@@ -21,7 +23,7 @@ import {
   OBSERVING_SITES,
   observingSiteToLocation,
   recommendationLabel,
-} from "@/lib/observingSites";
+} from "@/lib/observingSitePresentation";
 import { scoreDateForForecastTime } from "@/lib/nighttime";
 import {
   dominantProvince,

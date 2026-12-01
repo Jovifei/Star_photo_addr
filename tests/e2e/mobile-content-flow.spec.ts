@@ -21,6 +21,43 @@ async function openTopicSettings(page: Page) {
   await expect(page.locator(".topic-controls-toggle")).toHaveCount(0);
 }
 
+for (const width of [375, 390, 768, 1024]) for (const multiplier of [1, 2]) {
+  test(`compact ${width} at ${multiplier * 100}% text fills the initial map and keeps peek above navigation`, async ({ page }, info) => {
+    test.skip(info.project.name !== "mobile", "compact viewport matrix runs once, in mobile project");
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/?lat=30.1755988&lng=118.899697&name=临安太子尖&model=gfs");
+    const sheet = page.getByTestId("mobile-data-sheet");
+    const map = page.locator(".workspace-canvas .map-viewport");
+    const nav = page.locator(".nav-tabs:visible");
+    await expect(sheet).toHaveAttribute("data-level", "peek");
+    await expect(map.locator(".leaflet-container")).toBeVisible();
+    if (multiplier !== 1) await page.evaluate((scale) => {
+      const elements = [...document.querySelectorAll<HTMLElement>("button, span, p, label, h1, h2, h3, a, td, th, summary, input")];
+      const sizes = elements.map((element) => parseFloat(getComputedStyle(element).fontSize));
+      elements.forEach((element, index) => element.style.setProperty("font-size", `${sizes[index] * scale}px`, "important"));
+    }, multiplier);
+    await expect.poll(async () => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      const [sheetBox, navBox] = await Promise.all([sheet.boundingBox(), nav.boundingBox()]);
+      if (!sheetBox || !navBox) return Infinity;
+      if (width < 960) return Math.abs(sheetBox.y + sheetBox.height - navBox.y);
+      const strip = page.locator(".workspace-canvas .home-context-strip");
+      if (!await strip.isVisible()) return Infinity;
+      const stripBox = await strip.boundingBox();
+      const stripMargin = await strip.evaluate(element => parseFloat(getComputedStyle(element).marginTop));
+      return stripBox ? Math.max(
+        Math.abs(sheetBox.y + sheetBox.height + stripMargin - stripBox.y),
+        Math.abs(stripBox.y + stripBox.height - navBox.y),
+      ) : Infinity;
+    }).toBeLessThanOrEqual(2);
+    const [mapBox, sheetBox] = await Promise.all([map.boundingBox(), sheet.boundingBox()]);
+    expect(mapBox!.height).toBeGreaterThanOrEqual(220);
+    if (width < 960) expect(Math.abs(mapBox!.y + mapBox!.height - sheetBox!.y)).toBeLessThanOrEqual(2);
+    else expect(Math.abs(mapBox!.y + mapBox!.height - sheetBox!.y - sheetBox!.height)).toBeLessThanOrEqual(2);
+    await expectNoOverflow(page);
+  });
+}
+
 for (const width of [320, 390, 768, 1024]) {
   test(`compact ${width}: search targets, map and detail hierarchy`, async ({ page }, info) => {
     test.skip(info.project.name !== "mobile", "compact viewport matrix runs once, in mobile project");

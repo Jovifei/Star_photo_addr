@@ -454,6 +454,12 @@
   gap: 8px;
 }
 
+/* Loading, unknown and ready risks share a three-line text slot. Longer
+   messages and enlarged fonts remain free to grow; no truncation. */
+.decision-summary .decision-risk-text {
+  min-block-size: 4.8em;
+}
+
 .decision-data-state > div {
   display: grid;
   min-width: 0;
@@ -534,83 +540,12 @@
   overflow-wrap: anywhere;
 }
 
-.workspace-shell .cloud-timeline {
-  overflow: visible;
-}
-
 /* Keep toolbar groups in source order. The former grid gave the speed buttons
    the track's flexible column and squeezed the actual time into an ellipsis.
    Groups wrap only when their content no longer fits, including enlarged text. */
-@media (min-width: 1200px) {
-  .workspace-shell .cloud-timeline-bar {
-    display: flex;
-    flex-wrap: wrap;
-    flex-shrink: 0;
-  }
-  .workspace-shell .cloud-timeline-title {
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .workspace-shell .cloud-timeline-speed,
-  .workspace-shell .cloud-timeline-range {
-    flex: 0 0 auto;
-    max-width: 100%;
-  }
-  .workspace-shell .cloud-timeline-range button {
-    white-space: nowrap;
-    line-height: max(21px, 1.5em);
-  }
-  .workspace-shell .cloud-track {
-    flex: 1 1 6em;
-    min-width: min(100%, 6em);
-  }
-  .workspace-shell .cloud-timeline-current {
-    /* Normal 14px text keeps its 21px row; enlarged glyphs grow the toolbar. */
-    line-height: max(21px, 1.5em);
-    flex: 0 0 auto;
-    max-width: 100%;
-    margin-left: auto;
-    white-space: normal;
-    overflow: visible;
-    overflow-wrap: anywhere;
-    text-overflow: clip;
-  }
-  .workspace-shell .cloud-timeline-data-card { flex-shrink: 0; }
-  .workspace-shell .cloud-timeline.is-collapsed {
-    flex: 0 0 auto;
-    max-height: none;
-  }
-}
 
 /* The track remains a local horizontal scroller. Its labels must not shrink
    into one another when the text size grows. */
-.workspace-shell .cloud-track-seg { flex: 0 0 auto; min-width: max-content; }
-.workspace-shell .cloud-tick { flex: 1 0 auto; }
-
-.workspace-shell .cloud-timeline-toggle {
-  position: absolute;
-  z-index: 4;
-  top: -22px;
-  left: 50%;
-  min-width: 164px;
-  min-height: 44px;
-  border-color: var(--observation);
-  border-radius: 999px;
-  background: var(--night-2);
-  box-shadow: 0 -8px 22px rgba(0, 0, 0, 0.24);
-  transform: translateX(-50%);
-}
-
-.workspace-shell .cloud-timeline.is-expanded {
-  flex-basis: min(42dvh, 480px);
-  max-height: min(42dvh, 480px);
-}
-
-.workspace-shell .cloud-timeline-body {
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
 
 .decision-summary .text-button,
 .workspace-input button,
@@ -619,13 +554,9 @@
 }
 
 .workspace-input .map-search-card,
-.workspace-inspector .cloud-control,
-.workspace-inspector .observing-map-control,
 .workspace-inspector .map-legend,
 .workspace-inspector .map-view-actions,
 .workspace-inspector .map-panel-manager,
-.workspace-inspector .viewport-recommendation-panel,
-.workspace-inspector .bortle-control,
 .workspace-canvas .map-headline,
 .workspace-inspector .map-headline {
   position: static !important;
@@ -677,13 +608,6 @@
   .workspace-inspector,
   .workspace-inspector-frame {
     display: none;
-  }
-
-  .workspace-shell .cloud-timeline-toggle {
-    position: static;
-    min-width: 76px;
-    box-shadow: none;
-    transform: none;
   }
 }
 
