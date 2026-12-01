@@ -1,0 +1,15 @@
+# 逐星 PERSEIDS OBSERVATORY
+
+> 逐星是星空摄影观测工具。提供逐小时预报、卫星云图、暗夜参考，以及火烧云和高山云海的摄影条件。
+
+## 主要页面
+
+- [今夜观测](https://photo.joviluma.com/): 查询地点、天气和天文条件。
+- [暗夜选址](https://photo.joviluma.com/sites): 查找适合观测的地点，参考光污染分级。
+- [火烧云](https://photo.joviluma.com/fireglow): 查看日出和日落前后的摄影条件。
+- [高山云海](https://photo.joviluma.com/cloudsea): 查看候选点位的云海条件及地形参考。
+
+## 解读数据
+
+- 摄影评分是条件指数，尚未校准成实拍成功概率。
+- 页面会分别显示可用的数据源、预报时次和数据新鲜度。以页面的缺失和过期提示为准。
