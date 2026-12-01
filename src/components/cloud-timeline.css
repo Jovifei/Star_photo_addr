@@ -827,8 +827,14 @@
   .workspace-shell .cloud-track {
     flex: 1 1 6em;
     min-width: min(100%, 6em);
-    /* Reserve the date label and active tick rows while times are loading. */
-    min-block-size: 74px;
+    /* Reserve the date label and active tick rows while times are loading.
+       The tallest loaded row is a day segment whose active tick sits on the
+       day extra top padding (15px) under the 14px active mark:
+       15 + 14 + 2 + 9 + 2 = 42px; above it a 21px-line label with a 2px gap
+       makes 67px of content, plus this box's 4px padding and 2px borders =
+       77px border box. A night-active row is 3px shorter, so 74px still
+       shifted +3px after load whenever the active tick was a day tick. */
+    min-block-size: 77px;
   }
   .workspace-shell .cloud-timeline-current {
     /* Normal 14px text keeps its 21px row; enlarged glyphs grow the toolbar. */
