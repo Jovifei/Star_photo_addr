@@ -3,7 +3,7 @@ import { createElement, Fragment } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/hooks/useCandidateForecasts", () => ({ useCandidateForecasts: () => null }));
-vi.mock("@/components/ResponsiveMapControls", () => ({ useMobilePanelViewport: () => false }));
+vi.mock("@/hooks/useMobilePanelViewport", () => ({ useMobilePanelViewport: () => false }));
 vi.mock("@/lib/store", () => ({
   cachedForecast: () => null,
   useStore: () => ({ state: {

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./offline-test.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 import { CLOUD_SEA_SCORE_VERSION } from "../../src/lib/cloudsea";
+import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
 
 const onePixelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -126,7 +127,7 @@ test("云海分数滑块只保留达到门槛的排行地点", async ({ page }, 
       body: JSON.stringify({
         date,
         model: "gfs",
-        generatedAt: `${date}T00:00:00.000Z`,
+        ...freshCloudSeaFixture(["cs-taizijian", "cs-qianniugang", "cs-kuocangshan"]),
         source: "E2E score threshold",
         stale: false,
         surface: { status: "available", availableSites: 54, totalSites: 54, failedSites: 0 },

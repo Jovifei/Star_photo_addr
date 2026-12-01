@@ -1,7 +1,7 @@
 import {
   OBSERVING_SITES,
   snapshotScoreAtTime,
-} from "@/lib/observingSites";
+} from "@/lib/observingSitePresentation";
 import type {
   ObservationSnapshot,
   ObservingSite,

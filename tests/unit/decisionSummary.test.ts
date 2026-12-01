@@ -33,6 +33,14 @@ function evaluation(overrides: Partial<NightEvaluation> = {}): NightEvaluation {
 }
 
 describe("buildDecisionSummary", () => {
+  it("shows a validated incoming point as restoring, without publishing weather facts", () => {
+    const model = buildDecisionSummary({ location: null, evaluation: null, loading: false, updatedAt: null, restoringLocationName: "临安太子尖" });
+    expect(model.locationName).toBe("临安太子尖");
+    expect(model.kind).toBe("unknown");
+    expect(model.gradeLabel).toBe("数据待载");
+    expect(model.riskText).toContain("暂不发布推荐");
+    expect(model.updatedLabel).toBe("尚未更新");
+  });
   it("guides the user when no location is selected", () => {
     const model = buildDecisionSummary({
       location: null,

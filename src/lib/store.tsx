@@ -23,6 +23,7 @@ import {
   OBSERVING_RECOMMENDED_ONLY_STORAGE_KEY,
   OBSERVING_THRESHOLD_STORAGE_KEY,
   SELECTED_LOCATION_STORAGE_KEY,
+  MAX_SHORTLIST_SIZE,
 } from "@/lib/constants";
 import {
   currentNightKey,
@@ -53,10 +54,9 @@ import {
   bortleLevelsForLimit,
   normalizeBortleLevels,
 } from "@/lib/bortleFilters";
-import { MAX_SHORTLIST_SIZE } from "@/lib/observingSites";
-import { forecastTrustIssue } from "@/lib/forecastIntegrity";
+import { dataAgeMs, forecastAgeMs, forecastTrustIssue, MAX_FORECAST_AGE_MS } from "@/lib/forecastIntegrity";
+import { forecastExpiryDeadlines, useDataExpiry } from "@/hooks/useDataExpiry";
 import { normalizeForecastDaysForModel, requestForecastResponse } from "@/lib/forecastClient";
-import { normalizeLocationTexts } from "@/lib/chineseText";
 import {
   dedupeLocationIdentities,
   sameLocationIdentity,
@@ -66,6 +66,8 @@ import {
 interface AppState {
   sample: DarkSkySample | null;
   selectedLocation: Location | null;
+  /** Changes only when the user selects a different point. */
+  locationSelectionRevision: number;
   forecast: LocationForecast | null;
   nightKeys: string[];
   selectedNight: string;
@@ -91,6 +93,7 @@ interface AppState {
     error: string | null;
     lastSuccessAt: string | null;
     staleInUse: boolean;
+    freshnessStatus?: "expired" | "unknown";
   };
   cloudGrid: CloudGridData | null;
   cloudGridLoading: boolean;
@@ -112,19 +115,20 @@ interface AppState {
   dataRefreshRevision: number;
 }
 
-function createInitialState(initialNow: string): AppState {
-  const now = new Date(initialNow);
-  const homeNight = currentNightKey(now);
-  const homeForecastTime = initialForecastTime(now);
+type InitialClock = { night: string; forecastTime: string };
+
+function createInitialState({ night: homeNight, forecastTime: homeForecastTime }: InitialClock): AppState {
+  const homeNights = nightRangeKeys(homeNight, 7);
   return {
     sample: null,
     selectedLocation: null,
+    locationSelectionRevision: 0,
     forecast: null,
-    nightKeys: nightRangeKeys(homeNight, 7),
+    nightKeys: homeNights,
     selectedNight: homeNight,
     pointClockSource: "auto",
     forecastWindowStart: homeForecastTime,
-    catalogNightKeys: nightRangeKeys(homeNight, 7),
+    catalogNightKeys: [...homeNights],
     catalogSelectedNight: homeNight,
     catalogForecastWindowStart: homeForecastTime,
     catalogForecastTime: homeForecastTime,
@@ -163,8 +167,9 @@ function createInitialState(initialNow: string): AppState {
 
 type Action =
   | { type: "SET_SAMPLE"; sample: DarkSkySample | null }
-  | { type: "SET_LOCATION"; location: Location | null }
+  | { type: "SET_LOCATION"; location: Location | null; restoring?: boolean }
   | { type: "HYDRATE_LOCATION"; location: Location }
+  | { type: "NORMALIZE_LOCATION"; original: Location; normalized: Location }
   | { type: "SET_FORECAST"; forecast: LocationForecast | null }
   | { type: "SELECT_NIGHT"; nightKey: string }
   | { type: "SELECT_CATALOG_NIGHT"; nightKey: string }
@@ -189,6 +194,7 @@ type Action =
   | { type: "SET_CLOUD"; partial: Partial<CloudState>; source: "auto" | "explicit" }
   | { type: "SET_CANDIDATE_FORECAST_MODEL"; model: ForecastModel }
   | { type: "SET_CANDIDATES"; candidates: CityCandidate[] }
+  | { type: "NORMALIZE_CANDIDATES"; original: CityCandidate[]; normalized: CityCandidate[] }
   | { type: "ADD_CANDIDATE"; candidate: CityCandidate }
   | { type: "REMOVE_CANDIDATE"; id: string }
   | { type: "SET_DETAIL_OPEN"; open: boolean }
@@ -241,9 +247,18 @@ function reducer(state: AppState, action: Action): AppState {
     case "SET_SAMPLE":
       return { ...state, sample: action.sample };
     case "SET_LOCATION":
-      return { ...state, selectedLocation: action.location };
+      return { ...state, selectedLocation: action.location,
+        locationSelectionRevision: state.locationSelectionRevision +
+          Number(Boolean(action.location && !action.restoring && !sameLocationIdentity(state.selectedLocation, action.location))) };
     case "HYDRATE_LOCATION":
-      return { ...state, selectedLocation: action.location };
+      return state.selectedLocation ? state : { ...state, selectedLocation: action.location };
+    case "NORMALIZE_LOCATION": {
+      const current = state.selectedLocation;
+      const original = action.original;
+      if (!current || current.id !== original.id || current.latitude !== original.latitude || current.longitude !== original.longitude
+        || current.name !== original.name || current.province !== original.province || current.area !== original.area) return state;
+      return { ...state, selectedLocation: { ...current, name: action.normalized.name, province: action.normalized.province, area: action.normalized.area } };
+    }
     case "SET_FORECAST":
       return { ...state, forecast: action.forecast };
     case "SELECT_NIGHT":
@@ -340,6 +355,10 @@ function reducer(state: AppState, action: Action): AppState {
         ...state,
         candidates: dedupeLocationIdentities(action.candidates).slice(0, MAX_SHORTLIST_SIZE),
       };
+    case "NORMALIZE_CANDIDATES": {
+      const replacements = new Map(action.original.map((candidate, index) => [candidate, action.normalized[index]]));
+      return { ...state, candidates: state.candidates.map((candidate) => replacements.get(candidate) ?? candidate) };
+    }
     case "ADD_CANDIDATE":
       if (
         state.candidates.some((candidate) =>
@@ -459,7 +478,7 @@ async function fetchForecastFor(
 
 interface StoreContextValue {
   state: AppState;
-  selectLocation: (location: Location, model?: CloudState["model"]) => Promise<void>;
+  selectLocation: (location: Location, model?: CloudState["model"], normalizeText?: boolean, restoring?: boolean) => Promise<void>;
   sampleAt: (
     latitude: number,
     longitude: number,
@@ -505,14 +524,26 @@ const StoreContext = createContext<StoreContextValue | null>(null);
  */
 export const FORECAST_SAMPLE_COOLDOWN_MS = 10_000;
 
+function needsChineseNormalization(location: { name?: string | null; province?: string | null; area?: string | null }): boolean {
+  if (!location || typeof location !== "object") return false;
+  return [location.name, location.province, location.area].some((value) => typeof value === "string" && /[\u3400-\u9fff\uf900-\ufaff]/.test(value));
+}
+
 export function StoreProvider({
   children,
   initialNow,
+  initialClock,
 }: {
   children: ReactNode;
   initialNow: string;
+  initialClock?: InitialClock;
 }) {
-  const [state, dispatch] = useReducer(reducer, initialNow, createInitialState);
+  const homeClock = useMemo(() => {
+    if (initialClock) return initialClock;
+    const now = new Date(initialNow);
+    return { night: currentNightKey(now), forecastTime: initialForecastTime(now) };
+  }, [initialNow, initialClock]);
+  const [state, dispatch] = useReducer(reducer, homeClock, createInitialState);
   const [candidatesHydrated, setCandidatesHydrated] = useState(false);
   const allowEmptyCandidatePersistRef = useRef(false);
   const forecastHydrationKeyRef = useRef<string | null>(null);
@@ -523,12 +554,16 @@ export function StoreProvider({
   const forecastInFlightRef = useRef(false);
   const lastForecastAttemptRef = useRef<{ key: string; at: number } | null>(null);
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const providerMounted = useRef(false);
 
   useEffect(() => {
-    const initial = new Date(initialNow);
+    providerMounted.current = true;
+    return () => { providerMounted.current = false; };
+  }, []);
+
+  useEffect(() => {
     const now = new Date();
-    const expectedNight = currentNightKey(initial);
-    const expectedForecastTime = initialForecastTime(initial);
+    const { night: expectedNight, forecastTime: expectedForecastTime } = homeClock;
     const night = currentNightKey(now);
     const forecastTime = initialForecastTime(now);
     if (night === expectedNight && forecastTime === expectedForecastTime) return;
@@ -539,7 +574,7 @@ export function StoreProvider({
       night,
       forecastTime,
     });
-  }, [initialNow]);
+  }, [homeClock]);
 
   useEffect(() => {
     selectedLocationIdRef.current = state.selectedLocation?.id ?? null;
@@ -580,9 +615,12 @@ export function StoreProvider({
         if (isLegacyPlaceholder) {
           localStorage.removeItem(SELECTED_LOCATION_STORAGE_KEY);
         } else {
-          // Legacy picks may carry traditional names from the geocoder; the
-          // debounced persist effect rewrites the stored value normalized.
-          dispatch({ type: "HYDRATE_LOCATION", location: normalizeLocationTexts(parsed) });
+          dispatch({ type: "HYDRATE_LOCATION", location: parsed });
+          if (needsChineseNormalization(parsed)) {
+            void import("@/lib/chineseText").then(({ normalizeLocationTexts }) => {
+              if (providerMounted.current) dispatch({ type: "NORMALIZE_LOCATION", original: parsed, normalized: normalizeLocationTexts(parsed) });
+            }).catch(() => { /* Keep the original usable when the dictionary cannot load. */ });
+          }
         }
       } else {
         localStorage.removeItem(SELECTED_LOCATION_STORAGE_KEY);
@@ -652,10 +690,15 @@ export function StoreProvider({
       if (raw) {
         const parsed = JSON.parse(raw) as CityCandidate[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          dispatch({ type: "SET_CANDIDATES", candidates: parsed.map(normalizeLocationTexts) });
+          dispatch({ type: "SET_CANDIDATES", candidates: parsed });
+          if (JSON.stringify(parsed) !== JSON.stringify(DEFAULT_CANDIDATE_SEEDS) && parsed.some(needsChineseNormalization)) {
+            void import("@/lib/chineseText").then(({ normalizeLocationTexts }) => {
+              if (providerMounted.current) dispatch({ type: "NORMALIZE_CANDIDATES", original: parsed, normalized: parsed.map(normalizeLocationTexts) });
+            }).catch(() => { /* Keep restored candidates when the dictionary cannot load. */ });
+          }
         }
       } else {
-        dispatch({ type: "SET_CANDIDATES", candidates: DEFAULT_CANDIDATE_SEEDS.map(normalizeLocationTexts) });
+        dispatch({ type: "SET_CANDIDATES", candidates: [...DEFAULT_CANDIDATE_SEEDS] });
       }
     } catch {
       // Ignore stale/corrupt local data.
@@ -728,7 +771,7 @@ export function StoreProvider({
   }, []);
 
   const selectLocation = useCallback(
-    async (location: Location, model?: CloudState["model"]) => {
+    async (location: Location, model?: CloudState["model"], normalizeText = false, restoring = false) => {
       const selectedModel = model ?? state.cloudState.model;
       const expectedNight = state.selectedNight;
       const expectedForecastTime = state.cloudState.activeForecastTime ?? null;
@@ -741,7 +784,12 @@ export function StoreProvider({
       // retry used to land after a 429 and hide the failure from the user.
       forecastHydrationKeyRef.current = `${location.id}|${selectedModel}`;
       const cached = cachedForecast(state.forecastCache, location.id, selectedModel, location);
-      dispatch({ type: "SET_LOCATION", location });
+      dispatch({ type: "SET_LOCATION", location, restoring });
+      if (normalizeText && needsChineseNormalization(location)) {
+        void import("@/lib/chineseText").then(({ normalizeLocationTexts }) => {
+          if (providerMounted.current) dispatch({ type: "NORMALIZE_LOCATION", original: location, normalized: normalizeLocationTexts(location) });
+        }).catch(() => { /* Keep the original usable when the dictionary cannot load. */ });
+      }
       dispatch({ type: "SET_DETAIL_OPEN", open: true });
       dispatch({ type: "SET_LOADING", loading: true });
       forecastInFlightRef.current = true;
@@ -1248,9 +1296,57 @@ export function StoreProvider({
     }
   }, []);
 
+  const deadlines = useMemo(() => {
+    const values = forecastExpiryDeadlines([state.forecast, ...state.forecastCache.values(), ...(state.cloudGrid?.forecasts ?? [])]);
+    for (const timestamp of [state.cloudGrid?.fetchedAt, state.cloudGrid?.sourceFetchedAt]) {
+      if (typeof timestamp !== "string" || !/(Z|[+-]\d{2}:\d{2})$/i.test(timestamp)) continue;
+      const instant = Date.parse(timestamp);
+      if (Number.isFinite(instant)) values.push(instant + MAX_FORECAST_AGE_MS + 1);
+    }
+    return values;
+  }, [state.forecast, state.forecastCache, state.cloudGrid]);
+  const expiryRevision = useDataExpiry(deadlines);
+  const projection = useMemo(() => {
+    const present = (forecast: LocationForecast) =>
+      forecast.metadata?.stale || forecastAgeMs(forecast) <= MAX_FORECAST_AGE_MS
+        ? forecast : markForecastStale(forecast);
+    const forecast = state.forecast ? present(state.forecast) : null;
+    let forecastCache = state.forecastCache;
+    for (const [key, cached] of state.forecastCache) {
+      const projected = present(cached);
+      if (projected !== cached) {
+        if (forecastCache === state.forecastCache) forecastCache = new Map(forecastCache);
+        forecastCache.set(key, projected);
+      }
+    }
+    let cloudGrid = state.cloudGrid;
+    if (cloudGrid) {
+      const forecasts = cloudGrid.forecasts.map(present);
+      const gridExpired = dataAgeMs(cloudGrid.fetchedAt) > MAX_FORECAST_AGE_MS
+        || (cloudGrid.sourceFetchedAt !== undefined && dataAgeMs(cloudGrid.sourceFetchedAt) > MAX_FORECAST_AGE_MS)
+        || cloudGrid.forecasts.some((item) => forecastAgeMs(item) > MAX_FORECAST_AGE_MS);
+      if ((gridExpired && !cloudGrid.stale) || forecasts.some((item, index) => item !== cloudGrid!.forecasts[index])) {
+        cloudGrid = { ...cloudGrid, forecasts, stale: Boolean(cloudGrid.stale) || gridExpired };
+      }
+    }
+    const forecastAge = state.forecast ? forecastAgeMs(state.forecast) : 0;
+    const freshnessStatus = forecastAge > MAX_FORECAST_AGE_MS
+      ? Number.isFinite(forecastAge) ? "expired" as const : "unknown" as const
+      : undefined;
+    return { revision: expiryRevision, forecast, forecastCache, cloudGrid, freshnessStatus };
+  }, [state.forecast, state.forecastCache, state.cloudGrid, expiryRevision]);
+  const presentationState = useMemo(() => {
+    const availability = projection.freshnessStatus
+      ? { ...state.forecastAvailability, freshnessStatus: projection.freshnessStatus }
+      : state.forecastAvailability;
+    if (projection.forecast === state.forecast && projection.forecastCache === state.forecastCache
+      && projection.cloudGrid === state.cloudGrid && availability === state.forecastAvailability) return state;
+    return { ...state, forecast: projection.forecast, forecastCache: projection.forecastCache, cloudGrid: projection.cloudGrid, forecastAvailability: availability };
+  }, [state, projection]);
+
   const value = useMemo<StoreContextValue>(
     () => ({
-      state,
+      state: presentationState,
       selectLocation,
       sampleAt,
       refreshData,
@@ -1281,7 +1377,7 @@ export function StoreProvider({
       setRecommendationBands,
     }),
     [
-      state,
+      presentationState,
       selectLocation,
       sampleAt,
       refreshData,

@@ -8,17 +8,20 @@ export function observeMapViewport(map: LeafletMap): () => void {
   if (!view) return () => undefined;
 
   let frame = 0;
-  let width = 0;
-  let height = 0;
+  const initialSize = map.getSize();
+  let width = initialSize.x;
+  let height = initialSize.y;
   let disposed = false;
   const resize = () => {
     if (frame || disposed) return;
     frame = view.requestAnimationFrame(() => {
       frame = 0;
-      const box = container.getBoundingClientRect();
-      if (box.width <= 0 || box.height <= 0 || (box.width === width && box.height === height)) return;
-      width = box.width;
-      height = box.height;
+      const nextWidth = container.clientWidth;
+      const nextHeight = container.clientHeight;
+      if (nextWidth <= 0 || nextHeight <= 0) { width = 0; height = 0; return; }
+      if (nextWidth === width && nextHeight === height) return;
+      width = nextWidth;
+      height = nextHeight;
       map.invalidateSize({ pan: false, debounceMoveend: true });
     });
   };

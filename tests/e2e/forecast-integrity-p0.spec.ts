@@ -145,16 +145,20 @@ test("stale=true 的旧 94 分不能进入地图、候选或详情推荐", async
     });
   });
   await page.goto("/?lat=30.4694&lng=119.5978&name=%E5%A4%A9%E8%8D%92%E5%9D%AA&model=icon&overlay=forecast-cloud");
-  await expect(page.getByTestId("observation-reason-card")).toContainText("不发布推荐", { timeout: 20_000 });
+  const mobile = testInfo.project.name === "mobile";
+  if (mobile) await expandMobileDataSheet(page);
+  const evidence = page.getByTestId(mobile ? "mobile-data-sheet" : "workspace-inspector");
+  await expect(evidence.getByTestId("observation-reason-card")).toContainText("不发布推荐", { timeout: 20_000 });
   if (testInfo.project.name === "desktop") {
     await expect(page.locator(".candidate-card").first()).toContainText("数据过期", { timeout: 20_000 });
   }
   await expect(page.locator(".candidate-score-number strong").filter({ hasText: "94" })).toHaveCount(0);
-  await expect(page.getByTestId("forecast-trust-summary")).toContainText("过期", { timeout: 20_000 });
-  await expect(page.getByTestId("selected-data-state")).toHaveAttribute("data-state", "stale");
-  await expect(page.getByTestId("recommendation-eligibility")).toHaveAttribute("data-state", "withheld");
-  await expect(page.getByTestId("forecast-evidence-details")).not.toHaveAttribute("open", "");
+  await expect(evidence.getByTestId("forecast-trust-summary")).toContainText("过期", { timeout: 20_000 });
+  await expect(evidence.getByTestId("selected-data-state")).toHaveAttribute("data-state", "stale");
+  await expect(evidence.getByTestId("recommendation-eligibility")).toHaveAttribute("data-state", "withheld");
+  await expect(evidence.getByTestId("forecast-evidence-details")).not.toHaveAttribute("open", "");
   await expect(page.getByTestId("observation-provenance")).toHaveCount(0);
+  if (mobile) await evidence.getByRole("separator", { name: "拖动调整数据面板高度" }).press("Escape");
   if (testInfo.project.name === "mobile") await openMobileMapPanel(page, "places");
   else await page.getByRole("tab", { name: "图层与偏好" }).click();
   const panel = page.locator(".observing-map-control:visible");
@@ -175,8 +179,11 @@ test("总云 8 但低云 61 时，浏览器不显示正常推荐", async ({ page
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
   await page.goto("/?lat=30.4694&lng=119.5978&name=%E5%A4%A9%E8%8D%92%E5%9D%AA&model=icon&overlay=forecast-cloud");
-  await expect(page.getByTestId("observation-reason-card")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId("observation-reason-card")).toContainText("不建议", { timeout: 20_000 });
+  const mobile = testInfo.project.name === "mobile";
+  if (mobile) await expandMobileDataSheet(page);
+  const evidence = page.getByTestId(mobile ? "mobile-data-sheet" : "workspace-inspector");
+  await expect(evidence.getByTestId("observation-reason-card")).toBeVisible({ timeout: 20_000 });
+  await expect(evidence.getByTestId("observation-reason-card")).toContainText("不建议", { timeout: 20_000 });
   if (testInfo.project.name === "desktop") {
     await expect(page.locator(".candidate-card").first()).toBeVisible({ timeout: 20_000 });
     const scoreTexts = await page.locator(".candidate-score-number strong").allTextContents();

@@ -29,9 +29,32 @@ export function parseProviderTime(
 // makes seven-night candidate comparison block the browser's main thread.
 const dateKeyFormatters = new Map<string, Intl.DateTimeFormat>();
 const DATE_KEY_FORMATTER_LIMIT = 32;
+const hourFormatters = new Map<string, Intl.DateTimeFormat>();
+let calendarWeekdayFormatter: Intl.DateTimeFormat | undefined;
+
+function localHour(date: Date, timeZone: string): number {
+  let formatter = hourFormatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone, hour: "2-digit", hourCycle: "h23",
+    });
+    hourFormatters.set(timeZone, formatter);
+    if (hourFormatters.size > DATE_KEY_FORMATTER_LIMIT) {
+      hourFormatters.delete(hourFormatters.keys().next().value!);
+    }
+  }
+  return Number(formatter.format(date));
+}
 
 /** Local date key (en-CA => YYYY-MM-DD) for a given Date in a timezone. */
 export function localDateKey(date: Date, timeZone = "UTC"): string {
+  // Calendar arithmetic uses UTC repeatedly for every forecast hour. Avoid an
+  // ICU format call for ordinary ISO years, retaining Intl's error/era behavior
+  // for invalid dates and years outside the product's four-digit date keys.
+  const year = date.getUTCFullYear();
+  if (timeZone === "UTC" && year >= 1000 && year <= 9999) {
+    return `${String(year).padStart(4, "0")}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+  }
   let formatter = dateKeyFormatters.get(timeZone);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat("en-CA", {
@@ -64,13 +87,7 @@ export function meteorShowerNightKeys(): string[] {
 export function nextNightKeys(days: number, now = new Date()): string[] {
   const timeZone = "Asia/Shanghai";
   const today = localDateKey(now, timeZone);
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hour: "2-digit",
-      hourCycle: "h23",
-    }).format(now),
-  );
+  const hour = localHour(now, timeZone);
   const first = hour >= 7 ? today : addDays(today, -1, timeZone);
   return Array.from({ length: days }, (_, index) =>
     addDays(first, index, timeZone),
@@ -83,13 +100,7 @@ export function currentNightKey(
   timeZone = "Asia/Shanghai",
 ): string {
   const today = localDateKey(now, timeZone);
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hour: "2-digit",
-      hourCycle: "h23",
-    }).format(now),
-  );
+  const hour = localHour(now, timeZone);
   if (hour <= NIGHT_END) return addDays(today, -1, timeZone);
   return today;
 }
@@ -100,13 +111,7 @@ export function initialForecastTime(
   timeZone = "Asia/Shanghai",
 ): string {
   const today = localDateKey(now, timeZone);
-  const hour = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone,
-      hour: "2-digit",
-      hourCycle: "h23",
-    }).format(now),
-  );
+  const hour = localHour(now, timeZone);
   // The map is a current-conditions surface first.  The hourly matrix keeps
   // its fixed 20:00–05:00 night window, but the map must not jump forward to
   // 20:00 while the user is still in the daytime (or to the previous night
@@ -209,10 +214,11 @@ export function formatCalendarDate(dateKey: string): string {
   const month = Number(m);
   const day = Number(d);
   if (!Number.isFinite(month) || !Number.isFinite(day)) return dateKey;
-  const weekday = new Intl.DateTimeFormat("zh-CN", {
+  calendarWeekdayFormatter ??= new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
     weekday: "short",
-  }).format(new Date(`${dateKey}T12:00:00Z`));
+  });
+  const weekday = calendarWeekdayFormatter.format(new Date(`${dateKey}T12:00:00Z`));
   return `${month}月${day}日 ${weekday}`;
 }
 

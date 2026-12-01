@@ -1,28 +1,14 @@
-import { FINDER_LOCATIONS } from "@/data/observingSites/catalog";
-import type { FinderLocation, FinderMode, FinderWeatherRecord } from "@/lib/stargazingFinderTypes";
+import type { FinderMode, FinderWeatherRecord } from "@/lib/stargazingFinderTypes";
 import type { ForecastModel, HourWeather, ObservationSnapshot, ObservingSite, RecommendationBand, RecommendationScore } from "@/lib/types";
 import {
   dataAgeMs, MAX_FORECAST_AGE_MS,
-  OBSERVATION_INTEGRITY_VERSION, sanitizeObservationSnapshot, observationSnapshotIssue, withholdRecommendation, type IntegritySnapshot,
+  OBSERVATION_INTEGRITY_VERSION, sanitizeObservationSnapshot, type IntegritySnapshot,
 } from "./forecastIntegrity";
 import { scoreHour } from "./hourScore";
+import { OBSERVING_SITES, observingSiteToLocation } from "./observingSitePresentation";
 
-export const OBSERVING_SITE_COUNT = FINDER_LOCATIONS.length;
-export const DEFAULT_RECOMMENDATION_THRESHOLD = 70;
-export const MAX_SHORTLIST_SIZE = 20;
+export * from "./observingSitePresentation";
 
-/** Catalog Bortle remains reference metadata for filtering/colour, never a live score input. */
-export function finderLocationToObservingSite(location: FinderLocation): ObservingSite {
-  return { id: location.id, name: location.name, province: location.province, area: location.area,
-    latitude: location.latitude, longitude: location.longitude, altitude: location.elevation,
-    bortle: location.bortle, description: location.reason };
-}
-export const OBSERVING_SITES: ObservingSite[] = FINDER_LOCATIONS.map(finderLocationToObservingSite);
-export function observingSiteToLocation(site: ObservingSite) {
-  return { id: site.id, name: site.name, latitude: site.latitude, longitude: site.longitude,
-    elevation: site.altitude, source: "参考点位" as const, bortle: site.bortle,
-    province: site.province, area: site.area, description: site.description };
-}
 function numberAt(values: Array<number | null> | undefined, index: number): number | null {
   const value = values?.[index];
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -167,16 +153,4 @@ export function buildObservationSnapshot(date: string, days: 1 | 3 | 5 | 7, mode
     ...(focusTime ? { focusTime, focusScores: Object.fromEntries(OBSERVING_SITES.map((site) => [site.id, scoreObservingSiteAtTime(site, weatherByDate[date]?.[site.id], focusTime, model)])) } : {}),
   };
   return sanitizeObservationSnapshot(snapshot);
-}
-export function snapshotScoreAtTime(snapshot: ObservationSnapshot | null | undefined, id: string): RecommendationScore | null {
-  if (!snapshot) return null;
-  const result = snapshot.focusTime ? snapshot.focusScores?.[id] ?? null : snapshot.sites?.[id]?.[0] ?? null;
-  const issue = observationSnapshotIssue(snapshot);
-  return result && issue ? withholdRecommendation(result, issue) : result;
-}
-export function recommendationLabel(band: RecommendationBand): string {
-  return { priority: "优先", recommended: "推荐", watch: "观望", "not-recommended": "不推荐", unknown: "数据不足" }[band];
-}
-export function recommendationColor(band: RecommendationBand): string {
-  return { priority: "#63e6e2", recommended: "#76d69b", watch: "#e8bb72", "not-recommended": "#e97979", unknown: "#526778" }[band];
 }

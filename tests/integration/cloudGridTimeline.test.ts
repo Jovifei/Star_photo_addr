@@ -13,7 +13,7 @@ import CloudTimeline from "@/components/CloudTimeline";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); store.current = null; });
 
-function setup(selectedPoint: boolean, stale = false, halfHourFirst = false) {
+async function setup(selectedPoint: boolean, stale = false, halfHourFirst = false) {
   const epoch = Date.parse("2026-10-09T12:00:00Z") / 1000;
   const forecasts = [halfHourFirst ? "Asia/Kolkata" : "Asia/Tokyo", "Asia/Shanghai"].map((timezone, index) => ({
     timezone, metadata: { model: "icon", timeAxisVersion: "epoch-v1" },
@@ -33,20 +33,32 @@ function setup(selectedPoint: boolean, stale = false, halfHourFirst = false) {
     setCloud: vi.fn(), selectNight: vi.fn(),
   } as unknown as StoreValue;
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
-  return render(createElement(CloudTimeline));
+  const view = render(createElement(CloudTimeline));
+  await screen.findByRole("region", { name: "逐小时预报时间工作台" });
+  return view;
 }
 
 describe("live grid timeline fallback", () => {
-  it("renders real full-hour ticks when grid cell zero uses half-hour epochs", () => {
-    const { container } = setup(false, false, true);
+  it("commits a new point's expansion before a user's next collapse", async () => {
+    const view = await setup(false);
+    store.current!.state.selectedLocation = { id: "new-point", latitude: 31, longitude: 121, timezone: "Asia/Shanghai" } as NonNullable<StoreValue["state"]["selectedLocation"]>;
+    view.rerender(createElement(CloudTimeline));
+    expect(screen.getByRole("button", { name: "收起逐小时预报" }).getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "收起逐小时预报" }));
+    await Promise.resolve();
+    expect(screen.getByRole("button", { name: "展开逐小时预报" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("renders real full-hour ticks when grid cell zero uses half-hour epochs", async () => {
+    const { container } = await setup(false, false, true);
     expect(container.querySelector('.cloud-tick[title="10/9 20:00"]')).not.toBeNull();
     expect(container.querySelector(".cloud-timeline-data-card")?.textContent).toContain("云量 80%");
     expect(container.querySelector(".cloud-timeline-data-card")?.textContent).toContain("2026-10-09 20:00");
     expect(container.querySelector('.cloud-tick[title="10/9 20:30"]')).toBeNull();
   });
 
-  it("uses catalog clock and real grid averages, never the first cell's local label/value", () => {
-    const { container } = setup(false);
+  it("uses catalog clock and real grid averages, never the first cell's local label/value", async () => {
+    const { container } = await setup(false);
     expect(container.querySelector('.cloud-tick[title="10/9 20:00"]')).not.toBeNull();
     expect(container.querySelector(".cloud-timeline-data-card")?.textContent).toContain("云量 50%");
     expect(container.querySelector(".cloud-timeline-data-card")?.textContent).toContain("2026-10-09 20:00");
@@ -54,8 +66,8 @@ describe("live grid timeline fallback", () => {
   });
 
   it.each([{ selectedPoint: true, stale: false }, { selectedPoint: false, stale: true }])(
-    "withholds weather recommendation score for unavailable point or degraded grid: %o", ({ selectedPoint, stale }) => {
-      const { container } = setup(selectedPoint, stale);
+    "withholds weather recommendation score for unavailable point or degraded grid: %o", async ({ selectedPoint, stale }) => {
+      const { container } = await setup(selectedPoint, stale);
       fireEvent.click(screen.getByRole("button", { name: "展开逐小时预报" }));
       const score = [...container.querySelectorAll(".cloud-summary-card > span")].find(element => element.querySelector("b")?.textContent === "时次天气分");
       expect(score?.textContent).toBe("时次天气分—");

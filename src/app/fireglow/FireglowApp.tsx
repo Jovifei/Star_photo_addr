@@ -1,32 +1,21 @@
 "use client";
+import dynamic from "next/dynamic";
+import BasemapPreview from "@/components/BasemapPreview";
 import { settleTopicDates, TopicCooldownError } from "@/lib/topicRequestPolicy";
 import { DEFAULT_FORECAST_MODEL } from "@/lib/forecastPolicy";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
 import type { ReactNode } from "react";
-import MapViewportObserver from "@/components/MapViewportObserver";
-import MapTileStatus from "@/components/MapTileStatus";
-import BlankMapPicker from "@/components/BlankMapPicker";
 import MobileDataSheet from "@/components/MobileDataSheet";
 import TopicMapSearch from "@/components/TopicMapSearch";
-import { useMobilePanelViewport } from "@/components/ResponsiveMapControls";
+import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import { nearbyDirectorySites, type Coordinate } from "@/lib/nearbyDirectorySites";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sunrise, Sunset, Flame, RefreshCw } from "lucide-react";
-import { CircleMarker, ImageOverlay, MapContainer, Popup, TileLayer } from "react-leaflet";
-import "leaflet/dist/leaflet.css";
-import type { Map as LeafletMap } from "leaflet";
-import ChineseLabelLayer from "@/components/ChineseLabelLayer";
-import BoundaryLayers from "@/components/BoundaryLayers";
+import { createMapViewFocus } from "@/lib/mapViewFocus";
 import ProductHeader from "@/components/ProductHeader";
-import {
-  BASEMAP_ATTRIBUTION,
-  BASEMAP_SUBDOMAINS,
-  BASEMAP_TILE_CLASS_NAME,
-  BASEMAP_TILE_URL,
-} from "@/lib/constants";
-import { OBSERVING_SITES } from "@/lib/observingSites";
+import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
 import type { FireGlowProbabilityLevel, FireGlowSnapshot, FireGlowWindowScore } from "@/lib/fireglow";
 import { fireGlowBandLabel, FIRE_GLOW_INDEX_BANDS } from "@/lib/fireglow";
 import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality } from "@/lib/fireglowQuality";
@@ -37,7 +26,12 @@ import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import { formatCalendarDate, formatCompactCalendarDate } from "@/lib/nighttime";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
-import FireglowSiteDetail from "./FireglowSiteDetail";
+
+const FireglowSiteDetail = dynamic(() => import("./FireglowSiteDetail"), {
+  loading: () => <p role="status">正在加载点位详情…</p>,
+});
+
+const FireglowMap = dynamic(() => import("./FireglowMap"), { ssr: false });
 
 type Phase = "evening" | "morning";
 /** today-0 / +1 / +2 / 三日总览 */
@@ -117,7 +111,7 @@ const RANGE_OPTIONS: Array<{ value: RangeMode; label: string; hint: string }> = 
   { value: 3, label: "三日总览", hint: "今日 + 明日 + 后日 的逐日对比，排名取三日最佳" },
 ];
 
-interface RankedSite {
+export interface RankedSite {
   id: string;
   name: string;
   province: string;
@@ -132,9 +126,10 @@ interface RankedSite {
   }>;
 }
 
-export default function FireglowApp() {
-  const contextBaseDate = todayKey();
-  const topicContext = useTopicContext(OBSERVING_SITES, "observing", contextBaseDate);
+export default function FireglowApp({ initialSearch, initialDate }: { initialSearch: string; initialDate: string }) {
+  const [basemapReady, setBasemapReady] = useState(false);
+  const [baseDate, setBaseDate] = useState(initialDate);
+  const topicContext = useTopicContext(OBSERVING_SITES, "observing", baseDate, initialSearch);
   const model = topicContext.incoming.model ?? DEFAULT_FORECAST_MODEL;
   const [rangeMode, setRangeMode] = useState<RangeMode>(topicContext.initialRange);
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "evening");
@@ -143,7 +138,12 @@ export default function FireglowApp() {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
   const [requestKey, setRequestKey] = useState("");
-  const [map, setMap] = useState<LeafletMap | null>(null);
+  const [initialMapView] = useState(() => {
+    const point = topicContext.transfer?.site ?? topicContext.incoming.identity;
+    return point ? { latitude: point.latitude, longitude: point.longitude, zoom: 8 }
+      : { latitude: 35.5, longitude: 104.5, zoom: 4 };
+  });
+  const [mapFocus] = useState(createMapViewFocus);
   const [selectedId, setSelectedId] = useState<string | null>(topicContext.transfer?.site?.id ?? null);
   const [pickedPoint, setPickedPoint] = useState<Coordinate | null>(topicContext.incoming.identity && !topicContext.transfer?.site ? { latitude: topicContext.incoming.identity.latitude, longitude: topicContext.incoming.identity.longitude } : null);
   const mobile = useMobilePanelViewport();
@@ -152,7 +152,12 @@ export default function FireglowApp() {
   const loadTokenRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
 
-  const baseDate = todayKey();
+  useEffect(() => {
+    const updateDate = () => setBaseDate(todayKey());
+    updateDate();
+    const timer = window.setInterval(updateDate, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const activeDates = useMemo(
     () => (rangeMode === 3 ? [0, 1, 2].map((offset) => shiftDate(baseDate, offset)) : [shiftDate(baseDate, rangeMode)]),
     [baseDate, rangeMode],
@@ -353,8 +358,8 @@ export default function FireglowApp() {
   const focusSite = useCallback((site: RankedSite) => {
     setPickedPoint(null);
     setSelectedId(site.id);
-    map?.flyTo([site.latitude, site.longitude], Math.max(6, map.getZoom()), { duration: 0.6 });
-  }, [map]);
+    mapFocus.flyTo([site.latitude, site.longitude], zoom => Math.max(6, zoom), { duration: 0.6 });
+  }, [mapFocus]);
 
   const hasUsableData = ranked.some((site) => hasFireGlowWindowData(site.window));
   const hasUsablePhaseData = activeDates.some((date) =>
@@ -405,9 +410,9 @@ export default function FireglowApp() {
         onSite={(site) => {
           const forecast = ranked.find((entry) => entry.id === site.id);
           if (forecast) focusSite(forecast);
-          else { setSelectedId(site.id); setPickedPoint(null); map?.flyTo([site.latitude, site.longitude], 8); }
+          else { setSelectedId(site.id); setPickedPoint(null); mapFocus.flyTo([site.latitude, site.longitude], 8); }
         }}
-        onCoordinate={(point) => { setSelectedId(null); setPickedPoint(point); map?.flyTo([point.latitude, point.longitude], 8); }} />
+        onCoordinate={(point) => { setSelectedId(null); setPickedPoint(point); mapFocus.flyTo([point.latitude, point.longitude], 8); }} />
       <ProductHeader
         mark={<Flame size={18} aria-hidden="true" />}
         markClassName="fireglow-mark"
@@ -465,76 +470,20 @@ export default function FireglowApp() {
         data-inspector-open={selectedSite ? "true" : "false"}
       >
         <div className="fireglow-map" aria-label="火烧云条件指数地图">
-          <MapContainer
-            ref={setMap}
-            center={[35.5, 104.5]}
-            zoom={4}
-            minZoom={3}
-            maxZoom={12}
-            zoomControl
-            dragging
-            touchZoom
-            doubleClickZoom
-            scrollWheelZoom
-            attributionControl
-            style={{ width: "100%", height: "100%" }}
-          >
-            <TileLayer
-              url={BASEMAP_TILE_URL}
-              subdomains={BASEMAP_SUBDOMAINS}
-              attribution={BASEMAP_ATTRIBUTION}
-              className={BASEMAP_TILE_CLASS_NAME}
-            />
-            {overlay && (
-              <ImageOverlay
-                url={overlay.url}
-                bounds={overlay.bounds}
-                interactive={false}
-                zIndex={260}
-                alt="火烧云条件指数分布色块"
-              />
-            )}
-            <ChineseLabelLayer />
-            <BoundaryLayers />
-            {ranked.map((site) => {
-              const level = markerLevelFor(
-                site.window.score,
-                site.window.probabilityLevel,
-              );
-              const isUnknown = level === "unknown";
-              const color = isUnknown
-                ? UNKNOWN_MARKER_COLOR
-                : LEVEL_COLORS[level];
-              return (
-                <CircleMarker
-                  key={site.id}
-                  center={[site.latitude, site.longitude]}
-                  radius={isUnknown ? 3 : 3 + (site.window.score! / 100) * 3.5}
-                  pathOptions={{
-                    className: "topic-site-marker",
-                    color: site.id === selectedId ? "#ffffff" : color,
-                    fillColor: color,
-                    fillOpacity: isUnknown ? 0.38 : 0.82,
-                    bubblingMouseEvents: false,
-                    dashArray: isUnknown ? "3 3" : undefined,
-                    weight: site.id === selectedId ? 3 : 1.5,
-                  }}
-                  eventHandlers={{ click: () => { setPickedPoint(null); setSelectedId(site.id); } }}
-                >
-                  <Popup>
-                    <div className="fireglow-popup">
-                      <strong>{site.name}</strong>
-                      <span>{site.window.probabilityLabel ?? "—"}</span>
-                      {isUnknown ? <span>{fireGlowWindowLabel(site.window)}</span> : null}
-                    </div>
-                  </Popup>
-                </CircleMarker>
-              );
-            })}
-            <BlankMapPicker point={pickedPoint} onPick={(point) => { setSelectedId(null); setPickedPoint(point); }} />
-            <MapViewportObserver />
-            <MapTileStatus />
-          </MapContainer>
+          <FireglowMap
+            initialView={initialMapView}
+            ranked={ranked}
+            selectedId={selectedId}
+            pickedPoint={pickedPoint}
+            overlay={overlay}
+            onMapReady={mapFocus.setMap}
+            onBasemapReady={() => setBasemapReady(true)}
+            levelColors={LEVEL_COLORS}
+            unknownMarkerColor={UNKNOWN_MARKER_COLOR}
+            onSelect={(id) => { setPickedPoint(null); setSelectedId(id); }}
+            onPick={(point) => { setSelectedId(null); setPickedPoint(point); }}
+          />
+          <BasemapPreview {...initialMapView} ready={basemapReady} />
           {dataQualityNotice ? (
             <div className="fireglow-map-status" role="status">
               {dataQualityNotice}
@@ -643,7 +592,7 @@ export default function FireglowApp() {
             <p>所点坐标只用于找附近地点；下列指数属于目录点位，不代表该坐标的预测。</p>
             {nearby.map(({ site, distanceKm }) => {
               const forecast = ranked.find((entry) => entry.id === site.id);
-              return <button key={site.id} type="button" onClick={() => forecast ? focusSite(forecast) : map?.flyTo([site.latitude, site.longitude], Math.max(6, map.getZoom()))}>
+              return <button key={site.id} type="button" onClick={() => forecast ? focusSite(forecast) : mapFocus.flyTo([site.latitude, site.longitude], zoom => Math.max(6, zoom))}>
                 <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.probabilityLabel ?? fireGlowWindowLabel(forecast?.window)}</span>
               </button>;
             })}

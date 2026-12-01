@@ -4,7 +4,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import ContextInspector, {
   type InspectorTabId,
 } from "@/components/workspace/ContextInspector";
-import { useMobilePanelViewport } from "@/components/ResponsiveMapControls";
+import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import {
   INSPECTOR_WIDTH_DEFAULT,
   INSPECTOR_WIDTH_MIN,
@@ -74,7 +74,7 @@ export default function WorkspaceShell({
           {commandBar}
         </div>
       ) : null}
-      <div
+      <main
         className="workspace-shell-body"
         style={{
           "--workspace-inspector-width": `${inspectorWidth.width}px`,
@@ -163,7 +163,7 @@ export default function WorkspaceShell({
             </aside>
           </div>
         ) : null}
-      </div>
+      </main>
     </div>
   );
 }

@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { createElement, Fragment } from "react";
+import { renderToString } from "react-dom/server";
+import * as nighttime from "@/lib/nighttime";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CityCandidate, LocationForecast } from "@/lib/types";
@@ -64,6 +66,41 @@ function ModelProbe() {
     createElement("button", { onClick: () => setCloud({ model: "best_match" }) }, "switch back"));
 }
 afterEach(() => { cleanup(); localStorage.clear(); requestForecastResponse.mockReset(); vi.useRealTimers(); });
+describe("server-derived initial clock", () => {
+  it("reuses the serialized clock without repeating timezone work while rendering", () => {
+    const night = vi.spyOn(nighttime, "currentNightKey");
+    const forecastTime = vi.spyOn(nighttime, "initialForecastTime");
+    try {
+      const html = renderToString(createElement(StoreProvider, {
+        initialNow: "2026-11-29T09:20:00Z",
+        initialClock: { night: "2026-11-29", forecastTime: "2026-11-29T17:00" },
+        children: createElement(ClockProbe),
+      }));
+      expect(html).toContain("2026-11-29T17:00");
+      expect(night).not.toHaveBeenCalled();
+      expect(forecastTime).not.toHaveBeenCalled();
+    } finally { night.mockRestore(); forecastTime.mockRestore(); }
+  });
+
+  it("still reconciles a server clock that crossed the dawn boundary before hydration", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-28T22:00:01Z"));
+    const night = vi.spyOn(nighttime, "currentNightKey");
+    const forecastTime = vi.spyOn(nighttime, "initialForecastTime");
+    try {
+      render(createElement(StoreProvider, {
+        initialNow: "2026-11-28T21:59:59Z",
+        initialClock: { night: "2026-11-28", forecastTime: "2026-11-29T05:00" },
+        children: createElement(ClockProbe),
+      }));
+      expect(JSON.parse(screen.getByTestId("clock").textContent!)).toMatchObject({
+        pointNight: "2026-11-29", pointTime: "2026-11-29T06:00",
+      });
+      expect(night).toHaveBeenCalledTimes(1);
+      expect(forecastTime).toHaveBeenCalledTimes(1);
+    } finally { night.mockRestore(); forecastTime.mockRestore(); }
+  });
+});
 describe("persisted selected weather hydration", () => {
   it("finishes after its loading dispatch rerenders the provider", async () => {
     localStorage.setItem(SELECTED_LOCATION_STORAGE_KEY, JSON.stringify({ id: "persisted", name: "保留地点", latitude: 30, longitude: 120, elevation: null }));

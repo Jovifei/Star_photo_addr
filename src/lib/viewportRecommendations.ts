@@ -1,4 +1,4 @@
-import { snapshotScoreAtTime } from "@/lib/observingSites";
+import { snapshotScoreAtTime } from "@/lib/observingSitePresentation";
 import type {
   BortleLevel,
   ObservationSnapshot,

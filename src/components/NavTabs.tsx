@@ -34,10 +34,15 @@ export default function NavTabs() {
     if (!nav || !shell) return;
     // The compact bar can grow when labels wrap or text size changes. Reserve
     // its measured height instead of covering the last data-sheet controls.
-    const update = () => shell.style.setProperty("--product-navigation-height", `${Math.ceil(nav.getBoundingClientRect().height)}px`);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(nav);
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? nav.getBoundingClientRect().height;
+      const value = `${Math.ceil(height)}px`;
+      if (shell.style.getPropertyValue("--product-navigation-height") !== value) {
+        shell.style.setProperty("--product-navigation-height", value);
+      }
+    });
+    observer.observe(nav, { box: "border-box" });
     return () => {
       observer.disconnect();
       shell.style.removeProperty("--product-navigation-height");

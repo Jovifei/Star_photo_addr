@@ -23,14 +23,17 @@ for (const project of ["mobile", "desktop"] as const) {
     await page.goto(selectedForecastUrl);
 
     if (project === "mobile") await expandMobileDataSheet(page);
-    const card = page.getByTestId("observation-reason-card");
+    // Streaming SSR can briefly retain a hidden copy outside the active pane.
+    // Exercise the user's pane, then require global uniqueness after interaction.
+    const pane = page.getByTestId(project === "mobile" ? "mobile-data-sheet" : "workspace-inspector");
+    const card = pane.getByTestId("observation-reason-card");
     await expect(card).toBeVisible({ timeout: 20_000 });
     await expect(card).toContainText("最佳窗口");
     await expect(card).toContainText("更新时间");
 
-    const trust = page.getByTestId("forecast-trust-summary");
+    const trust = pane.getByTestId("forecast-trust-summary");
     await expect(trust).toBeVisible();
-    const evidence = page.getByTestId("forecast-evidence-details");
+    const evidence = pane.getByTestId("forecast-evidence-details");
     await expect(evidence).toHaveCount(1);
     await expect(evidence).not.toHaveAttribute("open", "");
     await expect(evidence.locator(".decision-summary-evidence-grid")).toBeHidden();
@@ -48,5 +51,7 @@ for (const project of ["mobile", "desktop"] as const) {
     }
     await evidence.locator("summary").click();
     await expect(evidence).not.toHaveAttribute("open", "");
+    await expect(page.getByTestId("observation-reason-card")).toHaveCount(1);
+    await expect(page.getByTestId("forecast-evidence-details")).toHaveCount(1);
   });
 }

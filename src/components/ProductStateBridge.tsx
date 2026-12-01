@@ -7,7 +7,6 @@ import type { CloudOverlayMode, MapViewMode } from "@/lib/types";
 import { addDays, initialForecastTime } from "@/lib/nighttime";
 import { validProductDate } from "@/lib/productRoutes";
 import { isForecastModel } from "@/lib/forecastPolicy";
-import { toSimplifiedChinese } from "@/lib/chineseText";
 
 /**
  * Imports location/night/view state passed between 今夜观测、暗夜选址 and
@@ -69,7 +68,7 @@ export default function ProductStateBridge() {
       latitude !== null && longitude !== null &&
       Number.isFinite(latitude) && Number.isFinite(longitude) &&
       latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
-    const name = toSimplifiedChinese(searchParams.get("name")?.trim()) || "观星计划点位";
+    const name = searchParams.get("name")?.trim() || "观星计划点位";
     // The home map is always tonight-first. Old planner links often carried
     // a seasonal 8/12 night and must not silently move the current map back
     // to that historical event date.
@@ -208,6 +207,8 @@ export default function ProductStateBridge() {
           source: "搜索",
         },
         selectedModel,
+        Boolean(searchParams.get("name")?.trim()),
+        true,
       );
     }
   }, [

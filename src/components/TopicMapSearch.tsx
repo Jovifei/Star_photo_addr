@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useClientReady } from "@/hooks/useClientReady";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import type { Coordinate } from "@/lib/nearbyDirectorySites";
 
@@ -15,6 +16,7 @@ export default function TopicMapSearch<T extends DirectorySite>({
   onSite: (site: T) => void;
   onCoordinate: (point: Coordinate) => void;
 }) {
+  const ready = useClientReady();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const matches = useMemo(() => query.trim()
@@ -29,9 +31,9 @@ export default function TopicMapSearch<T extends DirectorySite>({
     setOpen(false);
     onSite(site);
   };
-  return <div className="topic-map-search">
+  return <div className="topic-map-search" aria-busy={!ready}>
     <div className="topic-map-search-field">
-      <input type="search" value={query} aria-label="搜索目录摄影点位" placeholder="搜索目录摄影点位"
+      <input type="search" value={query} disabled={!ready} aria-label="搜索目录摄影点位" placeholder="搜索目录摄影点位"
         autoComplete="off" onFocus={() => setOpen(true)}
         onChange={(event) => { setQuery(event.target.value); setOpen(true); }}
         onKeyDown={(event) => {
@@ -43,7 +45,7 @@ export default function TopicMapSearch<T extends DirectorySite>({
           onMouseDown={(event) => event.preventDefault()} onClick={() => pick(site)}>{site.name}</button>)}
       </div> : null}
     </div>
-    <button type="button" className="topic-map-locate" aria-label="在地图定位我的位置" disabled={loading} onClick={locate}>
+    <button type="button" className="topic-map-locate" aria-label="在地图定位我的位置" disabled={loading || !ready} onClick={locate}>
       {loading ? "定位中" : "定位"}
     </button>
     {error ? <p className="topic-map-search-error" role="status">{error}</p> : null}

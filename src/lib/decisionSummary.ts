@@ -1,4 +1,4 @@
-import { statusMeta } from "@/lib/scoring";
+import { statusMeta } from "@/lib/nightStatus";
 import type { Location, NightEvaluation } from "@/lib/types";
 import { formatSourceUpdateTime } from "@/lib/sourceTime";
 
@@ -22,10 +22,18 @@ export function buildDecisionSummary(input: {
   updatedAt: string | null;
   unavailableReason?: string | null;
   hasWeatherFacts?: boolean;
+  restoringLocationName?: string | null;
 }): DecisionSummaryModel {
   const updatedLabel = formatUpdatedLabel(input.updatedAt);
 
   if (!input.location) {
+    if (input.restoringLocationName) {
+      return {
+        kind: "unknown", locationName: input.restoringLocationName,
+        gradeLabel: "数据待载", gradeTone: "muted", windowLabel: "—",
+        riskTitle: "评分未知", riskText: "正在恢复所选地点与天气数据，暂不发布推荐。", updatedLabel,
+      };
+    }
     return {
       kind: "empty",
       locationName: null,

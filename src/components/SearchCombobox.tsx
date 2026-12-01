@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useClientReady } from "@/hooks/useClientReady";
 import type { GeocodeResult } from "@/lib/types";
 
 /** Debounced place search dropdown backed by /api/geocode. */
@@ -9,6 +10,7 @@ export default function SearchCombobox({
 }: {
   onPick: (result: GeocodeResult) => void;
 }) {
+  const ready = useClientReady();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<GeocodeResult[]>([]);
   const [open, setOpen] = useState(false);
@@ -67,7 +69,7 @@ export default function SearchCombobox({
   const showResults = open && query.trim().length >= 2;
 
   return (
-    <div className="search-combobox" ref={boxRef}>
+    <div className="search-combobox" ref={boxRef} aria-busy={!ready}>
       <label className="search-box">
         <span aria-hidden="true">⌕</span>
         <span className="sr-only">搜索地点、城市或观测点</span>
@@ -78,6 +80,7 @@ export default function SearchCombobox({
           aria-controls="place-search-results"
           aria-expanded={showResults}
           placeholder="搜索全球城市或地点"
+          disabled={!ready}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {

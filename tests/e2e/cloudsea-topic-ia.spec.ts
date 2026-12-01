@@ -2,6 +2,7 @@ import { expect, test, type Page } from "./offline-test.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 import { CLOUD_SEA_SITES } from "../../src/lib/cloudseaSites";
 import { CLOUD_SEA_SCORE_VERSION, conditionLevelFor } from "../../src/lib/cloudsea";
+import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
 
 const taizijian = CLOUD_SEA_SITES.find(site => site.id === "cs-taizijian")!;
 const selectedTaizijianHref = `/cloudsea?${new URLSearchParams({
@@ -105,7 +106,7 @@ function snapshot(
     date,
     model: "gfs",
     scoreVersion: CLOUD_SEA_SCORE_VERSION,
-        generatedAt: `${date}T00:30:00.000Z`,
+    ...freshCloudSeaFixture(["cs-taizijian"]),
     source: "P5-B CloudSea topic IA fixture",
     stale: options.stale ?? false,
     ...(options.refreshError ? { refreshError: options.refreshError } : {}),
@@ -171,6 +172,165 @@ async function selectTaizijian(page: Page) {
   await page.getByRole("option", { name: "临安太子尖" }).click();
 }
 
+test("CloudSea retained source expires on an idle page without a new request", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "使用受控时钟验证云海来源过期");
+  const clockTime = new Date();
+  const sourceTime = new Date(clockTime.getTime() - 60_000);
+  const body = snapshot(shanghaiDateKey());
+  for (const source of body.provenance.sourcesBySite["cs-taizijian"]) source.sourceFetchedAt = sourceTime.toISOString();
+  let requests = 0;
+  await page.clock.install({ time: clockTime });
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    requests += 1;
+    await route.fulfill({ json: body });
+  });
+  await mockMapTiles(page);
+  await page.goto(`${selectedTaizijianHref}&model=gfs`);
+  const conclusion = page.locator(".mobile-data-sheet-copy strong");
+  await expect(conclusion).toHaveText("条件指数 88/100 · 窗口平均");
+  const initialRequests = requests;
+  await page.clock.fastForward(29 * 60_000 + 1_000);
+  await expect(conclusion).toHaveText("旧数据 · 仅供参考");
+  expect(requests).toBe(initialRequests);
+});
+
+test("CloudSea peek distinguishes unknown source time from expired data", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "移动端来源未知提示");
+  const body = snapshot(shanghaiDateKey());
+  body.provenance.sourcesBySite["cs-taizijian"] = [];
+  await mockSnapshot(page, body);
+  await page.goto(`${selectedTaizijianHref}&model=gfs`);
+  const sheet = page.getByTestId("mobile-data-sheet");
+  await expect(sheet).toHaveAttribute("data-level", "peek");
+  await expect(sheet.locator(".mobile-data-sheet-copy strong")).toHaveText("来源时间待核 · 仅供参考");
+  await expect(sheet.getByRole("status")).toHaveText("展开查看待核来源时间");
+  await expect(sheet).not.toContainText("旧数据");
+});
+
+test("CloudSea peek keeps the fresh selected score while another date is expired", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "移动端三日来源状态区分");
+  const base = shanghaiDateKey();
+  const tomorrow = shiftDate(base, 1);
+  const afterTomorrow = shiftDate(base, 2);
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date") ?? base;
+    const body = snapshot(date, { score: date === afterTomorrow ? 88 : date === tomorrow ? 60 : 40 });
+    if (date === base) for (const source of body.provenance.sourcesBySite["cs-taizijian"]) {
+      source.sourceFetchedAt = new Date(Date.now() - 31 * 60_000).toISOString();
+    }
+    await route.fulfill({ json: body });
+  });
+  await mockMapTiles(page);
+  await page.goto("/cloudsea?model=gfs");
+  await page.locator('[aria-label="预报日期选择"] button').nth(3).click();
+  await page.getByRole("button", { name: "展开数据面板" }).click();
+  const sheet = page.getByTestId("mobile-data-sheet");
+  await sheet.locator(".mobile-sheet-ranking button").first().click();
+  await expect(sheet.locator(".mobile-data-sheet-copy strong")).toHaveText("条件指数 88/100 · 窗口平均");
+  await sheet.getByRole("button", { name: "收起数据面板" }).click();
+  await expect(sheet).toHaveAttribute("data-level", "peek");
+  await expect(sheet.getByRole("status")).toHaveText("其他日期含旧数据 · 展开查看");
+});
+
+test("CloudSea peek reports a failed refresh while retaining fresh selected evidence", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "移动端新鲜快照刷新失败提示");
+  const body = snapshot(shanghaiDateKey());
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("refresh") === "1") {
+      return route.fulfill({ status: 429, headers: { "Retry-After": "60" }, json: { error: "测试刷新失败" } });
+    }
+    return route.fulfill({ json: body });
+  });
+  await mockMapTiles(page);
+  await page.goto(`${selectedTaizijianHref}&model=gfs`);
+  const sheet = page.getByTestId("mobile-data-sheet");
+  const conclusion = sheet.locator(".mobile-data-sheet-copy strong");
+  await expect(conclusion).toHaveText("条件指数 88/100 · 窗口平均");
+  await page.locator(".cloudsea-refresh").first().click();
+  await expect(sheet.getByRole("status")).toHaveText("数据刷新失败 · 展开查看");
+  await expect(conclusion).toHaveText("条件指数 88/100 · 窗口平均");
+});
+
+test("CloudSea desktop discloses expiry without requesting or rewriting source times", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "桌面来源过期提示");
+  const clockTime = new Date();
+  const body = snapshot(shanghaiDateKey());
+  const sourceTime = body.provenance.sourcesBySite["cs-taizijian"][0].sourceFetchedAt;
+  let requests = 0;
+  await page.clock.install({ time: clockTime });
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    requests += 1;
+    await route.fulfill({ json: body });
+  });
+  await mockMapTiles(page);
+  await page.goto(`${selectedTaizijianHref}&model=gfs`);
+  await expect(page.locator(".cloudsea-card-score").first()).toContainText("88/100");
+  const source = page.getByTestId("snapshot-source-times");
+  await source.locator("summary").click();
+  await expect(source).toContainText(sourceTime);
+  await expect(source).toContainText(body.generatedAt);
+  const initialRequests = requests;
+  await page.clock.fastForward(29 * 60_000 + 2_000);
+  await expect(page.getByTestId("cloudsea-evidence-status")).toContainText("天气来源已过期");
+  await expect(source).toContainText(sourceTime);
+  await expect(source).toContainText(body.generatedAt);
+  expect(requests).toBe(initialRequests);
+});
+
+for (const action of ["escape while loading", "focus late detail", "respect moved focus"] as const) {
+  test(`CloudSea desktop delayed details: ${action}`, async ({ page }, info) => {
+    test.skip(info.project.name !== "desktop", "桌面键盘与延迟详情");
+    await mockSnapshot(page, snapshot(shanghaiDateKey()));
+    await page.goto("/cloudsea?model=gfs");
+    await expect(page.locator(".leaflet-container")).toBeVisible();
+    const trigger = page.locator(".cloudsea-card").first();
+    await expect(trigger).toBeVisible();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/_next/static/chunks/*.js", async (route) => {
+      await gate;
+      await route.continue();
+    });
+    try {
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByText("正在加载点位详情…")).toBeVisible();
+      await expect(page.locator(".topic-detail-backdrop")).toBeHidden();
+      if (action === "escape while loading") {
+        await page.keyboard.press("Escape");
+        await expect(page.getByTestId("topic-detail-layer")).toHaveCount(0);
+        release();
+        await expect(trigger).toBeFocused();
+        return;
+      }
+      if (action === "respect moved focus") {
+        await page.keyboard.press("Tab");
+        const moved = await page.locator(":focus").elementHandle();
+        expect(moved).not.toBeNull();
+        expect(await moved!.evaluate((element) => element.closest(".topic-detail-layer") === null)).toBe(true);
+        release();
+        await expect(page.locator("[data-detail-close]")).toBeVisible();
+        expect(await moved!.evaluate((element) => document.activeElement === element)).toBe(true);
+        return;
+      }
+      release();
+      const close = page.locator("[data-detail-close]");
+      await expect(close).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(page.getByTestId("topic-detail-layer")).toHaveCount(0);
+      await expect(trigger).toBeFocused();
+    } finally { release(); }
+  });
+}
+
+test("CloudSea exposes its map and content in one main landmark", async ({ page }) => {
+  await mockSnapshot(page, snapshot(shanghaiDateKey()));
+  await page.goto("/cloudsea");
+  const main = page.getByRole("main");
+  await expect(main).toHaveCount(1);
+  await expect(main.locator(".leaflet-container")).toBeVisible();
+});
+
 for (const width of [320, 390]) {
   test(`CloudSea keeps the mobile preview in control at ${width}px`, async ({ page }, info) => {
     test.skip(!["mobile", "webkit-mobile"].includes(info.project.name), "compact panel regression");
@@ -205,7 +365,7 @@ for (const width of [320, 390]) {
     }
 
     await expandMobileDataSheet(page);
-    const coverageNotice = sheet.getByRole("status");
+    const coverageNotice = sheet.locator(".mobile-data-sheet-status");
     await expect(coverageNotice).toContainText("压力层 0/54 地点完整");
     await expect(coverageNotice).not.toContainText("20/54");
     await expect(coverageNotice).toContainText("部分覆盖和缺失地点数未核实");
@@ -286,6 +446,8 @@ for (const [width, height] of [[320, 844], [812, 375]]) {
     await expand.click();
     await expect(sheet).toHaveAttribute("data-level", "full");
     await checkText();
+    // Wait for the actual lazy detail's final section before scrolling to the footer.
+    await expect(sheet.getByTestId("cloudsea-field-blueprint").locator("summary")).toBeVisible();
 
     const version = sheet.getByRole("button", { name: /查看版本更新记录/ });
     await version.click({ trial: true });
@@ -657,15 +819,15 @@ test("CloudSea shows a pending load, respects cooldown and preserves the selecte
   await expect(conclusion).toHaveText("数据不可用 · 请重试");
   await expect(sheet.getByRole("status")).toHaveText("数据读取异常 · 展开查看");
   await sheet.getByRole("button", { name: "展开数据面板" }).click();
-  await expect(sheet.getByRole("status")).toContainText("天气供应商冷却中");
+  await expect(sheet.locator(".mobile-data-sheet-status")).toContainText("天气供应商冷却中");
   expect(requests).toEqual(["0"]);
 
   await page.locator(".cloudsea-refresh").first().click();
   await expect(conclusion).toHaveText("条件指数 22/100 · 窗口平均");
   await expect(sheet.locator(".mobile-data-sheet-location")).toHaveText("临安太子尖");
   await expect(sheet).toHaveAttribute("data-level", "half");
-  await expect(sheet.getByRole("status")).toContainText("压力层 32/54 地点完整");
-  await expect(sheet.getByRole("status")).not.toContainText("天气供应商冷却中");
+  await expect(sheet.locator(".mobile-data-sheet-status")).toContainText("压力层 32/54 地点完整");
+  await expect(sheet.locator(".mobile-data-sheet-status")).not.toContainText("天气供应商冷却中");
   expect(requests).toEqual(["0", "1"]);
 });
 

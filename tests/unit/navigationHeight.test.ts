@@ -8,7 +8,6 @@ import NavTabs from "@/components/NavTabs";
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("compact navigation height reservation", () => {
   it("updates the owning shell when text wraps and disconnects on unmount", () => {
-    let height = 56;
     let resized!: ResizeObserverCallback;
     const disconnect = vi.fn();
     vi.stubGlobal("ResizeObserver", class {
@@ -16,13 +15,15 @@ describe("compact navigation height reservation", () => {
       observe = vi.fn();
       disconnect = disconnect;
     });
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({ height, width: 375, x: 0, y: 0, top: 0, bottom: height, left: 0, right: 375, toJSON: () => ({}) }));
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
     const { container, unmount } = render(createElement("div", { className: "app-shell" }, createElement(NavTabs)));
     const shell = container.firstElementChild as HTMLElement;
+    const deliver = (height: number) => act(() => resized([{ borderBoxSize: [{ blockSize: height }] } as unknown as ResizeObserverEntry], {} as ResizeObserver));
+    deliver(56);
     expect(shell.style.getPropertyValue("--product-navigation-height")).toBe("56px");
-    height = 71.2;
-    act(() => resized([], {} as ResizeObserver));
+    deliver(71.2);
     expect(shell.style.getPropertyValue("--product-navigation-height")).toBe("72px");
+    expect(measure).not.toHaveBeenCalled();
     unmount();
     expect(disconnect).toHaveBeenCalledOnce();
     expect(shell.style.getPropertyValue("--product-navigation-height")).toBe("");

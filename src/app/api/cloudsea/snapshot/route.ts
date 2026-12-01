@@ -1,4 +1,4 @@
-import { snapshotSourceAgeMs, snapshotTransport } from "@/lib/snapshotProvenance";
+import { CLOUD_SEA_SNAPSHOT_FRESH_MS, snapshotSourceAgeMs, snapshotTransport } from "@/lib/snapshotProvenance";
 import { PROVIDER_VALIDATION_VERSION } from "@/lib/providerWeatherIntegrity";
 import { NextRequest, NextResponse } from "next/server";
 import { getShanghaiDate } from "@/data/observingSites/catalog";
@@ -44,7 +44,7 @@ const VALID_MODELS = new Set<ForecastModel>([
   "gfs",
   "aifs",
 ]);
-const TTL_MS = 30 * 60_000;
+const TTL_MS = CLOUD_SEA_SNAPSHOT_FRESH_MS;
 const STALE_TTL_MS = 6 * 60 * 60_000;
 const TIMEOUT_MS = 60_000;
 const FORCE_REFRESH_COOLDOWN_MS = 60_000;

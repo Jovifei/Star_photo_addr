@@ -1,5 +1,6 @@
 import { dataAgeMs } from "./forecastIntegrity";
 import type { ForecastModel } from "./types";
+export const CLOUD_SEA_SNAPSHOT_FRESH_MS = 30 * 60_000;
 export interface SnapshotSourceTime {
   provider: "Open-Meteo";
   dataset: "surface" | "pressure";

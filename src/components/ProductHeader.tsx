@@ -1,10 +1,12 @@
 "use client";
 
 import { Suspense, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import NavTabs, { NavTabsFallback } from "@/components/NavTabs";
-import ChangelogModal from "@/components/ChangelogModal";
 import { APP_VERSION_LABEL } from "@/lib/appVersion";
 import "./product-header.css";
+
+const ChangelogModal = dynamic(() => import("@/components/ChangelogModal"));
 
 /** Shared compact peer navigation, followed by persistent topic controls. */
 export default function ProductHeader({
@@ -55,7 +57,7 @@ export default function ProductHeader({
       ) : (
         <div className="app-header-controls app-header-controls-empty" aria-hidden="true" />
       )}
-      <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+      {changelogOpen ? <ChangelogModal open onClose={() => setChangelogOpen(false)} /> : null}
     </header>
     {topicControls && hasControls ? (
       <section className="product-topic-toolbar" aria-label="预报日期与时段设置">

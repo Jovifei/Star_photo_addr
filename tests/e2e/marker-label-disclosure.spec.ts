@@ -6,6 +6,7 @@ import {
   installOpenMeteoMock,
 } from "./mock-open-meteo.js";
 import { openMobileMapPanel } from "./mobile-map-panel.js";
+import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 
 const fixture = JSON.parse(
   readFileSync(new URL("./fixtures/open-meteo.json", import.meta.url), "utf8"),
@@ -70,9 +71,11 @@ test("筛选改变后仍 pin 当前参考点位，browse count 不被改写", as
   );
 });
 
-test("搜索或自定义坐标仍由 SampleMarker 持有", async ({ page }) => {
+test("搜索或自定义坐标仍由 SampleMarker 持有", async ({ page }, info) => {
   await page.goto("/?lat=30.1234&lng=120.5678&name=%E6%B5%8B%E8%AF%95%E5%8F%96%E6%A0%B7%E7%82%B9");
-  await expect(page.getByTestId("observation-reason-card")).toContainText("测试取样点", { timeout: 20000 });
+  const mobile = info.project.name === "mobile";
+  if (mobile) await expandMobileDataSheet(page);
+  await expect(page.getByTestId(mobile ? "mobile-data-sheet" : "workspace-inspector").getByTestId("observation-reason-card")).toContainText("测试取样点", { timeout: 20000 });
   await expect(page.locator("[class*='selected-sample-marker']")).toHaveCount(1);
   await expect(page.locator(".observing-site-label")).toHaveCount(0);
 });
@@ -83,7 +86,8 @@ test("排名 marker 保持临时 Tooltip，不创建永久排名文字", async (
   const docked = await openMobileMapPanel(page, "recommendations");
   if (!docked) {
     const expand = page.getByRole("button", { name: "展开当前视野推荐" });
-    if ((await expand.count()) > 0 && (await expand.getAttribute("aria-expanded")) !== "true") {
+    await expect(expand).toBeVisible();
+    if ((await expand.getAttribute("aria-expanded")) !== "true") {
       await expand.click();
     }
   }

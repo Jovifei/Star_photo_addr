@@ -26,6 +26,13 @@ export function forecastAgeMs(forecast: LocationForecast, now = Date.now()): num
   );
 }
 
+/** Older validated responses used fetchedAt for the original acquisition. */
+export function forecastSourceFetchedAt(forecast: LocationForecast | null | undefined): string | null {
+  if (!forecast) return null;
+  const source = forecast.metadata?.sourceFetchedAt;
+  return source === undefined ? forecast.fetchedAt ?? null : source ?? null;
+}
+
 export function forecastTrustIssue(
   forecast: LocationForecast | null | undefined,
   now = Date.now(),

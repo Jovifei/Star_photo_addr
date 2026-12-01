@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dataAgeMs, effectiveCloudForScore, forecastTrustIssue, MAX_FORECAST_AGE_MS, missingNightInputs, missingWeatherInputs, OBSERVATION_INTEGRITY_VERSION, sanitizeObservationSnapshot, scoreCoreWeather, usableDiskForecast, type IntegritySnapshot } from "@/lib/forecastIntegrity";
+import { dataAgeMs, effectiveCloudForScore, forecastSourceFetchedAt, forecastTrustIssue, MAX_FORECAST_AGE_MS, missingNightInputs, missingWeatherInputs, OBSERVATION_INTEGRITY_VERSION, sanitizeObservationSnapshot, scoreCoreWeather, usableDiskForecast, type IntegritySnapshot } from "@/lib/forecastIntegrity";
 import { scoreObservingSiteAtTime, snapshotScoreAtTime } from "@/lib/observingSites";
 import { evaluateNight } from "@/lib/scoring";
 import type { HourWeather, LocationForecast, ObservingSite, RecommendationScore } from "@/lib/types";
@@ -32,6 +32,13 @@ function record(): FinderWeatherRecord {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("P0 original timestamps and stale scores", () => {
+  it("uses the legacy fetch timestamp only when the source field is absent", () => {
+    const legacy = forecast();
+    delete legacy.metadata!.sourceFetchedAt;
+    expect(forecastSourceFetchedAt(legacy)).toBe(legacy.fetchedAt);
+    expect(forecastSourceFetchedAt({ ...legacy, metadata: { ...legacy.metadata!, sourceFetchedAt: null as unknown as string } })).toBeNull();
+    expect(forecastSourceFetchedAt(null)).toBeNull();
+  });
   it("does not promote a pre-validation disk forecast into verified source data", () => {
     const value = forecast();
     delete value.metadata!.providerValidationVersion;

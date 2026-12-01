@@ -95,12 +95,24 @@ test("selected forecast and disclosed source evidence have no serious accessibil
 
 test("source dialog has no serious accessibility violations and retains keyboard focus", async ({ page }, testInfo) => {
   await openSelectedForecast(page);
+  const backgroundInert = () => page.getByTestId("workspace-shell").evaluate((element) => {
+    for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {
+      if (node.hasAttribute("inert")) return true;
+    }
+    return false;
+  });
+  expect(await backgroundInert()).toBe(false);
   const trigger = page.getByRole("button", { name: "数据依据与局限" });
+  const triggerHandle = await trigger.elementHandle();
+  expect(triggerHandle).not.toBeNull();
   await trigger.focus();
   await trigger.press("Enter");
   const dialog = page.getByRole("dialog", { name: "数据依据与局限" });
   const close = dialog.getByRole("button", { name: "关闭" });
   await expect(dialog).toBeVisible();
+  expect(await backgroundInert()).toBe(true);
+  await expect(close).toBeFocused();
+  await triggerHandle!.evaluate((element) => (element as HTMLElement).focus());
   await expect(close).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(dialog.getByRole("link", { name: "暗夜选址" })).toBeFocused();
@@ -109,6 +121,7 @@ test("source dialog has no serious accessibility violations and retains keyboard
   await scanDocument(page, testInfo, "source-dialog");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
+  expect(await backgroundInert()).toBe(false);
   await expect(trigger).toBeFocused();
 });
 
@@ -156,7 +169,7 @@ test("candidate keyboard actions keep selection, date changes and removal indepe
   const first = cards.first();
   await expect(first).toBeVisible();
   const pick = first.getByRole("button", { name: /^选择候选地点 / });
-  const name = (await pick.getAttribute("aria-label"))!.replace("选择候选地点 ", "");
+  const name = (await first.locator(".candidate-name").textContent())!;
   await pick.focus();
   await page.keyboard.press("Enter");
   const selectedLabel = page.locator(testInfo.project.name === "mobile"
@@ -164,9 +177,9 @@ test("candidate keyboard actions keep selection, date changes and removal indepe
   await expect(selectedLabel).toContainText(name);
   if (testInfo.project.name === "mobile") await expandMobileDataSheet(page);
   // Act on a different candidate, so accidental parent selection is observable.
-  const other = cards.filter({ hasNot: page.getByRole("button", { name: `选择候选地点 ${name}`, exact: true }) }).first();
+  const other = cards.filter({ hasNot: page.locator(".candidate-name", { hasText: name }) }).first();
   const otherName = (await other.locator(".candidate-name").textContent())!;
-  const card = cards.filter({ has: page.getByRole("button", { name: `选择候选地点 ${otherName}`, exact: true }) });
+  const card = cards.filter({ has: page.locator(".candidate-name", { hasText: otherName }) });
   const date = card.locator(".mini-capsule").nth(1);
   await date.focus();
   await page.keyboard.press("Space");

@@ -1,5 +1,6 @@
 import { expect, test } from "./offline-test.js";
 import { CLOUD_SEA_SCORE_VERSION } from "../../src/lib/cloudsea";
+import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
 
 function shanghaiDateKey(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -46,7 +47,7 @@ function snapshot(date: string, score: number) {
     date,
     model: "gfs",
     scoreVersion: CLOUD_SEA_SCORE_VERSION,
-        generatedAt: `${date}T00:30:00.000Z`,
+    ...freshCloudSeaFixture(["cs-taizijian"]),
     source: "E2E request ordering",
     stale: false,
     surface: { status: "available", availableSites: 54, totalSites: 54, failedSites: 0 },

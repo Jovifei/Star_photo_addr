@@ -2,7 +2,9 @@
 
 import { useEffect, useRef } from "react";
 import MapViewportObserver from "@/components/MapViewportObserver";
+import { focusSelectedLocation } from "@/lib/mapViewFocus";
 import MapTileStatus from "@/components/MapTileStatus";
+import BasemapPreviewHandoff from "@/components/BasemapPreviewHandoff";
 import {
   CircleMarker,
   MapContainer,
@@ -19,7 +21,7 @@ import {
   BASEMAP_TILE_CLASS_NAME,
   BASEMAP_TILE_URL,
 } from "@/lib/constants";
-import { OBSERVING_SITES } from "@/lib/observingSites";
+import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
 import WorldAtlasOverlay from "@/components/WorldAtlasOverlay";
 import BoundaryLayers from "@/components/BoundaryLayers";
 import CloudLayer from "@/components/CloudLayer";
@@ -75,14 +77,11 @@ function SampleMarker({ catalogLayerMounted }: { catalogLayerMounted: boolean })
   );
 }
 
-/** Minimum zoom level applied when auto-recentering on a newly selected location. */
-const RECENTER_MIN_ZOOM = 8;
-
 /**
  * Pans the map to `state.selectedLocation` whenever it changes.
  *
  * Must be rendered as a child of `MapContainer` so that `useMap()` resolves.
- * Never zooms out: the target zoom is `max(currentZoom, RECENTER_MIN_ZOOM)`.
+ * Never zooms out: the target zoom is `max(currentZoom, 8)`.
  */
 function RecenterOnSelected({ enabled = true }: { enabled?: boolean }) {
   const map = useMap();
@@ -92,9 +91,7 @@ function RecenterOnSelected({ enabled = true }: { enabled?: boolean }) {
 
   useEffect(() => {
     if (!enabled || lat == null || lon == null) return;
-    map.setView([lat, lon], Math.max(map.getZoom(), RECENTER_MIN_ZOOM), {
-      animate: true,
-    });
+    focusSelectedLocation(map, lat, lon);
   }, [enabled, lat, lon, map]);
 
   return null;
@@ -115,6 +112,7 @@ export interface MapCanvasLayers {
 export interface MapCanvasProps {
   mapRef: React.RefObject<LeafletMap | null>;
   onReady?: () => void;
+  onBasemapReady?: () => void;
   onSample: (latitude: number, longitude: number) => void;
   center: [number, number];
   zoom: number;
@@ -143,6 +141,7 @@ export interface MapCanvasProps {
 export default function MapCanvas({
   mapRef,
   onReady,
+  onBasemapReady,
   onSample,
   center,
   zoom,
@@ -184,7 +183,9 @@ export default function MapCanvas({
         attribution={BASEMAP_ATTRIBUTION}
         className={BASEMAP_TILE_CLASS_NAME}
         maxZoom={19}
+        eventHandlers={{ load: () => onBasemapReady?.(), tileerror: () => onBasemapReady?.() }}
       />
+      <BasemapPreviewHandoff onComplete={onBasemapReady} />
       {/* z-index 10: Chinese annotation labels (Tianditu cia_w) */}
       <ChineseLabelLayer />
       <WorldAtlasOverlay />

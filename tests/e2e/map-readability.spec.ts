@@ -6,6 +6,7 @@ import {
   installOpenMeteoMock,
 } from "./mock-open-meteo.js";
 import { openMobileMapPanel } from "./mobile-map-panel.js";
+import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 
 const fixture = JSON.parse(
   readFileSync(new URL("./fixtures/open-meteo.json", import.meta.url), "utf8"),
@@ -82,14 +83,17 @@ test("当前位置没有设备海拔时显示待核验，不借用邻近点位�
 test("共享地点深链区分未提供海拔和明确的海平面 0m", async ({ page }, testInfo) => {
   const coordinates = () => page.locator(testInfo.project.name === "mobile" ? ".mobile-data-sheet .panel-coords" : ".panel-coords").first();
   await page.goto("/?lat=30.1234&lng=120.5678&name=%E6%9C%AA%E7%9F%A5%E6%9C%BA%E4%BD%8D");
+  if (testInfo.project.name === "mobile") await expandMobileDataSheet(page);
   await expect(coordinates()).toContainText("海拔待核验");
   await expect(coordinates()).not.toContainText(/海拔\s*0\s*m/);
 
   await page.goto("/?lat=30.1235&lng=120.5679&name=%E7%A9%BA%E6%B5%B7%E6%8B%94%E5%8F%82%E6%95%B0&elevation=");
+  if (testInfo.project.name === "mobile") await expandMobileDataSheet(page);
   await expect(coordinates()).toContainText("海拔待核验");
   await expect(coordinates()).not.toContainText(/海拔\s*0\s*m/);
 
   await page.goto("/?lat=31.1234&lng=121.5678&name=%E6%B5%B7%E5%B9%B3%E9%9D%A2%E7%82%B9&elevation=0");
+  if (testInfo.project.name === "mobile") await expandMobileDataSheet(page);
   await expect(coordinates()).toContainText("海拔 0 m");
 });
 
@@ -97,12 +101,8 @@ test("未安装本地暗夜栅格时给出明确说明而不是含糊无数据",
   await page.goto(
     "/?lat=30.4694&lng=119.5978&name=%E5%A4%A9%E8%8D%92%E5%9D%AA&elevation=958.4",
   );
-  const drawer = page.getByTestId("mobile-map-panel-drawer");
-  if (testInfo.project.name === "mobile") {
-    await openMobileMapPanel(page, "layers");
-    await expect(drawer).toHaveAttribute("aria-hidden", "false");
-  }
-  const darkSkyNote = page.locator(".dark-sky-unavailable-note");
+  if (testInfo.project.name === "mobile") await expandMobileDataSheet(page);
+  const darkSkyNote = page.locator(testInfo.project.name === "mobile" ? ".mobile-data-sheet .dark-sky-unavailable-note" : ".workspace-inspector .dark-sky-unavailable-note");
   await expect(darkSkyNote).toContainText(
     "本地暗夜数据未随仓库分发",
     { timeout: 15000 },
@@ -111,6 +111,12 @@ test("未安装本地暗夜栅格时给出明确说明而不是含糊无数据",
     "不会根据坐标、海拔或点位目录推算 Bortle/SQM",
   );
   await expect(darkSkyNote).not.toContainText("卫星夜光及地理模型估算值");
+  if (testInfo.project.name === "mobile") await page.getByTestId("mobile-data-sheet").getByRole("separator", { name: "拖动调整数据面板高度" }).press("Escape");
+  const drawer = page.getByTestId("mobile-map-panel-drawer");
+  if (testInfo.project.name === "mobile") {
+    await openMobileMapPanel(page, "layers");
+    await expect(drawer).toHaveAttribute("aria-hidden", "false");
+  }
   if (testInfo.project.name === "mobile") {
     await openMobileMapPanel(page, "layers");
     await expect(drawer).toHaveAttribute("aria-hidden", "false");

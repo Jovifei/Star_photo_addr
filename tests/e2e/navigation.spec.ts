@@ -175,7 +175,7 @@ test("legacy light-pollution entry points preserve bookmark context", async ({
 
 test("historical home links are normalized without re-running the bridge", async ({
   page,
-}) => {
+}, info) => {
   let selectedLocationRequests = 0;
   await page.route("**/api/forecast?**", async (route) => {
     const requestUrl = new URL(route.request().url());
@@ -202,7 +202,9 @@ test("historical home links are normalized without re-running the bridge", async
     const target = new URL(page.url());
     return `${target.searchParams.has("night")}|${target.searchParams.has("forecastTime")}`;
   }).toBe("false|false");
-  await expect(page.getByTestId("observation-reason-card")).toBeVisible();
+  const mobile = info.project.name === "mobile";
+  if (mobile) await expandMobileDataSheet(page);
+  await expect(page.getByTestId(mobile ? "mobile-data-sheet" : "workspace-inspector").getByTestId("observation-reason-card")).toBeVisible();
   await expect.poll(() => selectedLocationRequests).toBe(1);
 });
 
@@ -221,17 +223,17 @@ test("source disclosure keeps the current observation context when opening dark-
     "/?lat=30.1234&lng=120.5678&name=%E4%B8%9C%E7%99%BD%E5%B1%B1&" +
       "elevation=1188&model=gfs&overlay=forecast-cloud",
   );
-  await expect(page.getByTestId("observation-reason-card")).toBeVisible();
-
   const mobile = await page.evaluate(() => window.matchMedia("(max-width: 1199px)").matches);
   if (mobile) {
     await expandMobileDataSheet(page);
   }
+  await expect(page.getByTestId(mobile ? "mobile-data-sheet" : "workspace-inspector").getByTestId("observation-reason-card")).toBeVisible();
   if (await page.getByTestId("mobile-map-panel-drawer").count() &&
       await page.getByTestId("mobile-map-panel-drawer").getAttribute("aria-hidden") === "false") {
     await closeMobileMapPanel(page);
   }
-  await page.getByRole("button", { name: "数据依据与局限" }).last().click();
+  const sourceArea = mobile ? page.getByTestId("mobile-data-sheet") : page.getByRole("banner");
+  await sourceArea.getByRole("button", { name: "数据依据与局限" }).click();
   const dialog = page.getByRole("dialog", { name: "数据依据与局限" });
   const recommendationLink = dialog.getByRole("link", {
     name: "暗夜选址",

@@ -542,7 +542,7 @@ describe("cloudseaOverlay IDW grid", () => {
       ],
       3,
       3,
-      [[30, 110], [30, 125]],
+      [[30, 107], [30, 125]],
     );
     expect(Number.isFinite(grid[0])).toBe(true);
     expect(Number.isNaN(grid[2])).toBe(true);

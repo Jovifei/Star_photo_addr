@@ -1,7 +1,8 @@
 "use client";
+import dynamic from "next/dynamic";
 import { normalizeEpochHours, resolveWallHour } from "@/lib/absoluteForecastTime";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, Pause, Play } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { NIGHT_END, NIGHT_START } from "@/lib/constants";
@@ -9,12 +10,23 @@ import { forecastTimeWindow, formatHourWithDate, formatNightLabel, nightRangeKey
 import { HOURS_PER_NIGHT } from "@/lib/nighttime";
 import { isInNight } from "@/lib/nighttime";
 import { aggregateForecastHour, getValuesAtTime } from "@/lib/cloudGrid";
-import { missingNightInputs, scoreCoreWeather } from "@/lib/forecastIntegrity";
+import { forecastSourceFetchedAt, missingNightInputs, scoreCoreWeather } from "@/lib/forecastIntegrity";
 import { presentHourlyDataValidity } from "@/lib/dataPresentation";
 import type { CloudGridData, HourWeather, SatelliteFrame } from "@/lib/types";
 import HourlyForecastMatrix, { buildNightTimes } from "@/components/HourlyForecastMatrix";
-import { nightAstronomyFacts } from "@/lib/nightAstronomyFacts";
-import { evaluateNight } from "@/lib/scoring";
+import { useNightEvidence } from "@/hooks/useNightEvidence";
+
+const TimelineExpansion = createContext(false);
+function TimelineLoading() {
+  const expanded = useContext(TimelineExpansion);
+  const height = expanded ? "min(42dvh, 480px)" : 64;
+  return <section className={`cloud-timeline ${expanded ? "is-expanded" : "is-collapsed"}`} aria-label="正在加载时间工作台" aria-busy="true" style={{ flex: `0 0 ${typeof height === "number" ? `${height}px` : height}`, height }} />;
+}
+const CloudTimelineSurface = dynamic(() => import("./CloudTimelineSurface"), {
+  ssr: false,
+  // Reserve the initial rail geometry without exposing buttons before they work.
+  loading: TimelineLoading,
+});
 
 const RANGE_OPTIONS: Array<{ value: 1 | 5 | 7; label: string }> = [
   { value: 1, label: "今晚" },
@@ -37,22 +49,39 @@ function buildGridTimelineHours(grid: CloudGridData | null, timeZone?: string): 
   if (source.metadata?.timeAxisVersion === "epoch-v1") {
     if (grid.forecasts.some(forecast => forecast.metadata?.timeAxisVersion !== "epoch-v1")) return [];
     try {
-      const clocks = grid.forecasts.map(forecast => ({
-        timezone: forecast.timezone,
-        hours: normalizeEpochHours(forecast.hourly.map(hour => hour.epochSeconds!), timeZone),
-      }));
+      // Cells usually share one absolute axis. Normalize that axis once per
+      // derivation, while still validating every distinct (including bad) axis.
+      const axes = new Map<string, HourWeather[]>();
+      const clocks = grid.forecasts.map(forecast => {
+        const epochs = forecast.hourly.map(hour => hour.epochSeconds!);
+        if (epochs.some(epoch => typeof epoch !== "number")) throw new Error("无效绝对时间轴");
+        const key = epochs.map(epoch => Object.is(epoch, -0) ? "-0" : String(epoch)).join(",");
+        let hours = axes.get(key);
+        if (!hours) {
+          hours = normalizeEpochHours(epochs, timeZone);
+          axes.set(key, hours);
+        }
+        return { timezone: forecast.timezone, hours };
+      });
       const clock = clocks.find(item => item.timezone === timeZone) ??
         clocks.find(item => item.hours.length && item.hours.every(hour => hour.time.endsWith(":00")));
+      const byEpoch = grid.forecasts.map(forecast => new Map(forecast.hourly.map(hour => [hour.epochSeconds, hour])));
       return (clock?.hours ?? []).map(clock => ({
-        ...aggregateForecastHour(grid.forecasts.map(forecast => forecast.hourly.find(hour => hour.epochSeconds === clock.epochSeconds)), clock.time),
+        ...aggregateForecastHour(byEpoch.map(hours => hours.get(clock.epochSeconds)), clock.time),
         ...clock,
       }));
     } catch { return []; }
   }
   if (source.metadata?.timeAxisVersion !== undefined || source.timezone !== timeZone ||
     grid.forecasts.some(forecast => forecast.metadata?.timeAxisVersion !== undefined || forecast.timezone !== timeZone || forecast.utcOffsetSeconds !== source.utcOffsetSeconds)) return [];
+  // Legacy repeated wall clocks deliberately select the first occurrence.
+  const byWallTime = grid.forecasts.map(forecast => {
+    const hours = new Map<string, HourWeather>();
+    for (const hour of forecast.hourly) if (!hours.has(hour.time)) hours.set(hour.time, hour);
+    return hours;
+  });
   return source.hourly.map(hour => aggregateForecastHour(
-    grid.forecasts.map(forecast => resolveWallHour(forecast.hourly, hour.time) ?? undefined), hour.time,
+    byWallTime.map(hours => hours.get(hour.time)), hour.time,
   ) ?? { time: hour.time });
 }
 
@@ -146,16 +175,18 @@ function buildTrackSegments(
   return segments;
 }
 
-export default function CloudTimeline() {
+export default function CloudTimeline({ hidden = false, initiallySelected = false, initialWorkspace }: { hidden?: boolean; initiallySelected?: boolean; initialWorkspace?: "sites" | "tonight" }) {
   const { state, setCloud, selectNight } = useStore();
+  const [workspaceRestored, setWorkspaceRestored] = useState(!initialWorkspace || state.mapWorkspace === initialWorkspace);
+  if (!workspaceRestored && state.mapWorkspace === initialWorkspace) setWorkspaceRestored(true);
   // 选址工作区回答的是长期本底问题：天气时间轴整体让位。
-  const isSitesWorkspace = state.mapWorkspace === "sites";
+  const isSitesWorkspace = (workspaceRestored ? state.mapWorkspace : initialWorkspace) === "sites";
   const { cloudState, selectedNight, cloudGrid, forecast, selectedLocation } = state;
-  const [expanded, setExpanded] = useState(false);
+  const [expansion, setExpansion] = useState({ locationId: selectedLocation?.id ?? null, expanded: initiallySelected });
+  const expanded = expansion.expanded;
   const [playSpeed, setPlaySpeed] = useState<(typeof PLAY_SPEEDS)[number]>(1);
-  const [aqiValue, setAqiValue] = useState<number | null>(null);
-  const [kpValue, setKpValue] = useState<number | null>(null);
-  const autoExpandedLocationRef = useRef<string | null>(selectedLocation?.id ?? null);
+  const [auxiliary, setAuxiliary] = useState<{ key: string; aqi: number | null; kp: number | null } | null>(null);
+  if ((hidden || !selectedLocation) && auxiliary) setAuxiliary(null);
   const nightKeys = useMemo(
     () => nightRangeKeys(selectedNight, cloudState.range),
     [selectedNight, cloudState.range],
@@ -164,11 +195,17 @@ export default function CloudTimeline() {
   const isSatelliteMode = cloudState.overlayMode === "satellite-cloud";
   const isNightLightsMode = cloudState.overlayMode === "night-lights";
   const canExpandDetails = !isNightLightsMode;
+  if (selectedLocation && canExpandDetails && expansion.locationId !== selectedLocation.id) {
+    setExpansion({ locationId: selectedLocation.id, expanded: true });
+  }
   const timelineExpanded = canExpandDetails && expanded;
   const pointForecast = forecast?.metadata?.model === cloudState.model ? forecast : null;
   const activeGrid = cloudGrid?.model === cloudState.model ? cloudGrid : null;
   const displayTimeZone = pointForecast?.timezone ?? (selectedLocation ? selectedLocation.timezone : "Asia/Shanghai");
-  const gridHours = useMemo(() => buildGridTimelineHours(activeGrid, displayTimeZone), [activeGrid, displayTimeZone]);
+  const gridHours = useMemo(
+    () => pointForecast ? [] : buildGridTimelineHours(activeGrid, displayTimeZone),
+    [activeGrid, displayTimeZone, pointForecast],
+  );
   const forecastSource = pointForecast
     ? "取样点"
     : gridHours.length
@@ -229,6 +266,9 @@ export default function CloudTimeline() {
   const selectedMatrixTime = matrixTimes.includes(cloudState.activeForecastTime ?? "")
     ? cloudState.activeForecastTime
     : null;
+  const auxiliaryKey = JSON.stringify([selectedLocation?.latitude, selectedLocation?.longitude, selectedMatrixTime ?? cloudState.activeForecastTime]);
+  const aqiValue = auxiliary?.key === auxiliaryKey ? auxiliary.aqi : null;
+  const kpValue = auxiliary?.key === auxiliaryKey ? auxiliary.kp : null;
   // The expanded matrix is intentionally one night, while the compact rail is
   // a 72-hour forecast. Keep the summary/card bound to the actual active hour
   // even when the selected hour is outside the currently expanded night.
@@ -244,17 +284,15 @@ export default function CloudTimeline() {
     missingFields: activeForecastHour ? missingNightInputs(activeForecastHour) : [],
   });
   const sourceFetchedAt = pointForecast
-    ? pointForecast.metadata?.sourceFetchedAt ?? pointForecast.fetchedAt ?? null
+    ? forecastSourceFetchedAt(pointForecast)
     : cloudGrid?.sourceFetchedAt ?? null;
   const activeSatelliteFrame = isSatelliteMode
     ? (observationTimeline[safeTimelineIndex] as SatelliteFrame | undefined) ?? null
     : null;
-  const nightSummary = useMemo(
-    () => pointForecast && selectedLocation ? evaluateNight(pointForecast, selectedLocation, displayNight) : null,
-    [displayNight, pointForecast, selectedLocation],
+  const { evaluation: nightSummary, astronomyFacts, loading: nightLoading, error: nightError } = useNightEvidence(
+    hidden ? null : pointForecast, selectedLocation, cloudState.model, displayNight,
   );
-
-  const astronomyFacts = useMemo(() => nightAstronomyFacts(pointForecast, selectedLocation, displayNight), [pointForecast, selectedLocation, displayNight]);
+  const nightPending = nightLoading ? "计算中" : nightError ? "暂不可用" : "—";
 
   const trackSegments = useMemo(
     () => buildTrackSegments(timelineItems, isSatelliteMode),
@@ -265,19 +303,12 @@ export default function CloudTimeline() {
     [cloudState.activeForecastEpoch, cloudState.activeForecastTime, cloudState.activeObservationTime, isSatelliteMode],
   );
 
-  useEffect(() => {
-    if (!selectedLocation || !canExpandDetails) return;
-    if (autoExpandedLocationRef.current === selectedLocation.id) return;
-    autoExpandedLocationRef.current = selectedLocation.id;
-    queueMicrotask(() => setExpanded(true));
-  }, [canExpandDetails, selectedLocation]);
-
   const toggleExpanded = useCallback(() => {
-    setExpanded((value) => !value);
+    setExpansion(value => ({ ...value, expanded: !value.expanded }));
   }, []);
 
   useEffect(() => {
-    if (!selectedLocation) {
+    if (hidden || !selectedLocation) {
       return;
     }
     const controller = new AbortController();
@@ -287,16 +318,15 @@ export default function CloudTimeline() {
       fetch(`/api/space-weather/kp`, { signal: controller.signal }).then((response) => response.ok ? response.json() : null),
     ]).then(([air, space]) => {
       if (controller.signal.aborted) return;
-      const airHour = air?.hourly?.find((item: { time?: string }) => item.time === (selectedMatrixTime ?? cloudState.activeForecastTime)) ?? air?.hourly?.[0];
-      setAqiValue(typeof airHour?.usAqi === "number" ? airHour.usAqi : null);
+      const airHour = air?.hourly?.find((item: { time?: string }) => item.time === (selectedMatrixTime ?? cloudState.activeForecastTime));
       const kpFrames = (space?.frames ?? []).filter((item: { kp?: number }) => typeof item.kp === "number");
       const nearest = kpFrames.sort((a: { time: string }, b: { time: string }) => Math.abs(Date.parse(a.time) - Date.now()) - Math.abs(Date.parse(b.time) - Date.now()))[0];
-      setKpValue(typeof nearest?.kp === "number" ? nearest.kp : null);
+      setAuxiliary({ key: auxiliaryKey, aqi: typeof airHour?.usAqi === "number" ? airHour.usAqi : null, kp: typeof nearest?.kp === "number" ? nearest.kp : null });
     }).catch(() => {
-      if (!controller.signal.aborted) { setAqiValue(null); setKpValue(null); }
+      if (!controller.signal.aborted) setAuxiliary(null);
     });
     return () => controller.abort();
-  }, [cloudState.activeForecastTime, selectedLocation, selectedMatrixTime]);
+  }, [hidden, auxiliaryKey, cloudState.activeForecastTime, selectedLocation, selectedMatrixTime]);
 
   useEffect(() => {
     if (isNightLightsMode) return;
@@ -396,8 +426,13 @@ export default function CloudTimeline() {
 
   if (!cloudState.enabled || isSitesWorkspace) return null;
 
+  // Keep the controller effects above mounted: map time/playback must still
+  // work while mobile presents its separate, initially collapsed data sheet.
+  // The hidden marker retains the existing map :has() layout contract.
+  if (hidden) return <div className="cloud-timeline" hidden style={{ display: "none" }} data-time-domain={isSatelliteMode ? "observation" : isNightLightsMode ? "reference" : "forecast"} data-active-time={activeTimelineTime ?? ""} />;
+
   return (
-    <section className={`cloud-timeline${timelineExpanded ? " is-expanded" : " is-collapsed"}`} aria-label={isSatelliteMode ? "卫星云图时间工作台" : isNightLightsMode ? "光污染参考图层" : "逐小时预报时间工作台"} data-time-domain={isSatelliteMode ? "observation" : isNightLightsMode ? "reference" : "forecast"} data-active-time={activeTimelineTime ?? ""}>
+    <TimelineExpansion.Provider value={timelineExpanded}><CloudTimelineSurface className={`cloud-timeline${timelineExpanded ? " is-expanded" : " is-collapsed"}`} aria-label={isSatelliteMode ? "卫星云图时间工作台" : isNightLightsMode ? "光污染参考图层" : "逐小时预报时间工作台"} data-time-domain={isSatelliteMode ? "observation" : isNightLightsMode ? "reference" : "forecast"} data-active-time={activeTimelineTime ?? ""}>
       <div className="cloud-timeline-bar">
         <div className="cloud-timeline-title">
           <span className="section-kicker">{isSatelliteMode ? "卫星观测" : isNightLightsMode ? "光污染基准" : "逐小时预报"}</span>
@@ -499,21 +534,21 @@ export default function CloudTimeline() {
 
           {!isSatelliteMode && !isNightLightsMode && <div className="cloud-summary-card" aria-label="当前小时摘要">
             <span><b>时次天气分</b>{selectedWeatherScore == null || forecastStale ? "—" : `${selectedWeatherScore}`}</span>
-            <span><b>整晚窗口分</b>{nightSummary?.score == null ? "—" : `${nightSummary.score}`}</span>
+            <span><b>整晚窗口分</b>{nightSummary?.score == null ? nightPending : `${nightSummary.score}`}</span>
             <span><b>总云量</b>{selectedHour?.cloudCover == null ? "—" : `${Math.round(selectedHour.cloudCover)}%`}</span>
             <span><b>能见度</b>{selectedHour?.visibility == null ? "—" : `${(selectedHour.visibility / 1000).toFixed(1)} km`}</span>
             <span><b>风</b>{selectedHour?.windSpeed == null ? "—" : `${selectedHour.windSpeed.toFixed(1)} m/s`}</span>
             <span><b>AQI</b>{!selectedLocation || aqiValue == null ? "—" : aqiValue}</span>
             <span><b>Kp</b>{!selectedLocation || kpValue == null ? "—" : kpValue.toFixed(1)}</span>
-            <span><b>月相</b>{astronomyFacts?.moonPhase ?? "—"}</span>
-            <span><b>暗夜窗口</b>{nightSummary?.windowLabel ?? "—"}</span>
+            <span><b>月相</b>{astronomyFacts?.moonPhase ?? nightPending}</span>
+            <span><b>暗夜窗口</b>{nightSummary?.windowLabel ?? nightPending}</span>
           </div>}
 
            {isSatelliteMode ? <div className="cloud-observation-note">当前为卫星观测时间轴；切换到“云量预报”后查看未来 72 小时逐小时矩阵。</div> : isNightLightsMode ? <div className="cloud-observation-note">当前为 VIIRS 2023 光污染静态参考图层；它没有逐小时时间域，不参与天气评分。</div> : <HourlyForecastMatrix nightKey={displayNight} hours={matrixHours} selectedTime={selectedMatrixTime} selectedEpoch={cloudState.activeForecastEpoch} onSelectTime={selectMatrixTime} loading={state.cloudGridLoading} />}
           {state.cloudGridLoading && <div className="cloud-timeline-loading" role="status">正在采样云图数据…</div>}
         </div>
       )}
-    </section>
+    </CloudTimelineSurface></TimelineExpansion.Provider>
   );
 }
 

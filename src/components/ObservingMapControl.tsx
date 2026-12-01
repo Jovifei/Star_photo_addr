@@ -1,5 +1,7 @@
 "use client";
 
+import "./deferred-panels.css";
+
 import { SlidersHorizontal } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useStore } from "@/lib/store";
@@ -7,7 +9,7 @@ import {
   OBSERVING_SITES,
   OBSERVING_SITE_COUNT,
   snapshotScoreAtTime,
-} from "@/lib/observingSites";
+} from "@/lib/observingSitePresentation";
 import {
   describeBortleLevels,
   filterSitesByBortleLevels,

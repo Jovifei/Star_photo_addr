@@ -9,7 +9,7 @@ import { addFinderDays, FINDER_LOCATIONS, getShanghaiDate } from "@/data/observi
 let snapshotDirectory: string | undefined;
 
 afterEach(() => {
-  vi.doUnmock("@/lib/observingSites");
+  vi.doUnmock("@/lib/observingSitePresentation");
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -30,7 +30,7 @@ describe("FireGlow calendar-day weather window", () => {
     vi.stubEnv("OBSERVING_SNAPSHOT_DIR", snapshotDirectory);
     // Keep the solar-time assertion deterministic while using a real catalog
     // identifier that is also returned by the live Finder weather pipeline.
-    vi.doMock("@/lib/observingSites", () => ({
+    vi.doMock("@/lib/observingSitePresentation", () => ({
       OBSERVING_SITES: [{ id: FINDER_LOCATIONS[0]!.id, latitude: 30, longitude: 110 }],
     }));
 

@@ -171,11 +171,13 @@ test("相距较远的两个地点不会被坐标去重误删", async ({ page }, 
     .toBe(2);
 });
 
-test("风险原因带语义标题和可执行说明，且不伪造无雷暴", async ({ page }) => {
+test("风险原因带语义标题和可执行说明，且不伪造无雷暴", async ({ page }, info) => {
   await page.goto(
     "/?lat=30.4694&lng=119.5978&name=%E5%A4%A9%E8%8D%92%E5%9D%AA&elevation=958.4",
   );
-  const card = page.getByTestId("observation-reason-card");
+  const mobile = info.project.name === "mobile";
+  if (mobile) await expandMobileDataSheet(page);
+  const card = page.getByTestId(mobile ? "mobile-data-sheet" : "workspace-inspector").getByTestId("observation-reason-card");
   await expect(card).toBeVisible({ timeout: 15000 });
   await expect(card.locator("dt").nth(1)).toHaveText(
     /主要风险|未见已接入门禁|评分未知|选点引导/,
