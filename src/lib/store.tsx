@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -11,6 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { StoreContext } from "@/lib/storeContext";
 import {
   DEFAULT_CLOUD_STATE,
   DEFAULT_CANDIDATE_SEEDS,
@@ -476,7 +476,7 @@ async function fetchForecastFor(
   return { ...forecast, locationId: location.id };
 }
 
-interface StoreContextValue {
+export interface StoreContextValue {
   state: AppState;
   selectLocation: (location: Location, model?: CloudState["model"], normalizeText?: boolean, restoring?: boolean) => Promise<void>;
   sampleAt: (
@@ -515,7 +515,6 @@ interface StoreContextValue {
   setRecommendationBands: (bands: RecommendationBand[]) => void;
 }
 
-const StoreContext = createContext<StoreContextValue | null>(null);
 
 /**
  * Minimum gap between two forecast requests for the SAME location. Manual

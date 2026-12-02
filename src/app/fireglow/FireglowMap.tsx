@@ -6,7 +6,8 @@ import BasemapPreviewHandoff from "@/components/BasemapPreviewHandoff";
 import BlankMapPicker from "@/components/BlankMapPicker";
 import ChineseLabelLayer from "@/components/ChineseLabelLayer";
 import BoundaryLayers from "@/components/BoundaryLayers";
-import { CircleMarker, ImageOverlay, MapContainer, Popup, TileLayer } from "react-leaflet";
+import { CircleMarker, MapContainer, Popup, TileLayer } from "react-leaflet";
+import dynamic from "next/dynamic";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import "leaflet/dist/leaflet.css";
 import {
@@ -19,10 +20,11 @@ import { markerLevelFor } from "@/lib/markerStatus";
 import type { Coordinate } from "@/lib/nearbyDirectorySites";
 import type { LatLngTuple, Map as LeafletMap } from "leaflet";
 import type { RankedSite } from "./FireglowApp";
-import { buildProbabilityOverlay } from "@/lib/fireglowOverlay";
 import type { FireGlowProbabilityLevel } from "@/lib/fireglow";
 import { fireGlowWindowLabel } from "@/lib/fireglowWindowStatus";
 import { useMapViewportSites } from "@/hooks/useMapViewportSites";
+
+const FireglowScoreOverlay = dynamic(() => import("./FireglowScoreOverlay"), { ssr: false });
 
 export default function FireglowMap({
   ranked, selectedId, pickedPoint, onMapReady, initialView,
@@ -40,12 +42,6 @@ export default function FireglowMap({
   onBasemapReady: () => void;
 }) {
   const onSelectRef = useRef(onSelect);
-  const overlay = useMemo(() => {
-    if (!ranked.length) return null;
-    return buildProbabilityOverlay(
-      ranked.map(({ latitude, longitude, window }) => ({ latitude, longitude, score: window.score })),
-    );
-  }, [ranked]);
   useLayoutEffect(() => { onSelectRef.current = onSelect; }, [onSelect]);
   const selectSite = useCallback((id: string) => onSelectRef.current(id), []);
   return (
@@ -71,15 +67,7 @@ export default function FireglowMap({
               eventHandlers={{ load: onBasemapReady, tileerror: onBasemapReady }}
             />
             <BasemapPreviewHandoff onComplete={onBasemapReady} />
-            {overlay && (
-              <ImageOverlay
-                url={overlay.url}
-                bounds={overlay.bounds}
-                interactive={false}
-                zIndex={260}
-                alt="火烧云条件指数分布色块"
-              />
-            )}
+            {ranked.some((site) => site.window.score != null) && <FireglowScoreOverlay ranked={ranked} />}
             <ChineseLabelLayer />
             <BoundaryLayers />
             <FireglowSiteLayer ranked={ranked} selectedId={selectedId}

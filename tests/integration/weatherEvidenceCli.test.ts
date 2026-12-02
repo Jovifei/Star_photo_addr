@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { listenLoopback } from "../support/listenLoopback.mjs";
 it("executes the actual cache-only CLI with48 read-only requests and records misses without science/device PASS", async () => {
   const requests: URL[] = [];
   const server = createServer((request, response) => {
@@ -12,10 +13,9 @@ it("executes the actual cache-only CLI with48 read-only requests and records mis
     }
     response.writeHead(503, { "Content-Type": "application/json" }); response.end(JSON.stringify({ error: "cache-only-miss" }));
   });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = await listenLoopback(server);
   try {
-    const address = server.address(); if (!address || typeof address === "string") throw new Error("No test address");
-    const { stdout } = await promisify(execFile)(process.execPath, ["scripts/acceptance-weather-matrix.mjs", `--base=http://127.0.0.1:${address.port}`, "--cache-only", "--date=2026-10-08"]);
+    const { stdout } = await promisify(execFile)(process.execPath, ["scripts/acceptance-weather-matrix.mjs", `--base=http://127.0.0.1:${port}`, "--cache-only", "--date=2026-10-08"]);
     const evidence = JSON.parse(stdout);
     expect(requests).toHaveLength(49);
     expect(requests.filter(url => url.pathname !== "/api/acceptance-capabilities").every(url => url.searchParams.get("cache_only") === "1" && !url.searchParams.has("refresh"))).toBe(true);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const guard = resolve("scripts/offline-network-guard.cjs");
 
@@ -11,6 +12,7 @@ describe("offline E2E server egress guard", () => {
       import tls from "node:tls";
       import http from "node:http";
       import https from "node:https";
+      import { listenLoopback } from ${JSON.stringify(pathToFileURL(resolve("tests/support/listenLoopback.mjs")).href)};
       const operations = [
         () => net.connect({host: "provider.invalid", port: 443}),
         () => new net.Socket().connect({host: "provider.invalid", port: 443}),
@@ -25,8 +27,8 @@ describe("offline E2E server egress guard", () => {
       try { await fetch("https://provider.invalid/private?token=fixture"); throw Error("outbound fetch allowed"); }
       catch (error) { if (error.code !== "E2E_OFFLINE_EGRESS") throw error; }
       const server = http.createServer((_request, response) => response.end("local fixture"));
-      await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-      const response = await fetch("http://127.0.0.1:" + server.address().port);
+      const port = await listenLoopback(server);
+      const response = await fetch("http://127.0.0.1:" + port);
       if (await response.text() !== "local fixture") throw Error("loopback blocked");
       await new Promise(resolve => server.close(resolve));
       console.log("six outbound operations denied; loopback passed");

@@ -40,6 +40,15 @@ export default function MobileDataSheet({
   const handleRef = useRef<HTMLDivElement>(null);
   const collapseButtonRef = useRef<HTMLButtonElement>(null);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingFocus = useRef<"peek" | "full" | null>(null);
+
+  useEffect(() => {
+    if (pendingFocus.current !== level) return;
+    pendingFocus.current = null;
+    const target = level === "full" ? collapseButtonRef : expandButtonRef;
+    const frame = window.requestAnimationFrame(() => (target.current ?? handleRef.current)?.focus({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [level]);
 
   useEffect(() => {
     if (selectionKey && selectionKey !== lastSelection.current) {
@@ -58,12 +67,9 @@ export default function MobileDataSheet({
       ? "peek"
       : LEVELS[Math.max(0, Math.min(2, LEVELS.indexOf(level) + direction))];
     if (destination !== "peek") setBodyMounted(true);
+    // Move focus after the new level commits and the previous button unmounts.
+    pendingFocus.current = destination === "peek" || destination === "full" ? destination : null;
     setLevel(destination);
-    // The edge button unmounts at peek/full. Keep keyboard focus in the sheet.
-    if (destination === "peek" || destination === "full") {
-      const target = destination === "full" ? collapseButtonRef : expandButtonRef;
-      window.requestAnimationFrame(() => (target.current ?? handleRef.current)?.focus({ preventScroll: true }));
-    }
   };
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     dragStart.current = event.clientY;

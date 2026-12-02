@@ -3,7 +3,6 @@ import { createElement } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/navigation", () => ({ usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));
-vi.mock("@/lib/store", () => ({ useStore: () => ({ state: { selectedLocation: null, selectedNight: "2026-10-05", cloudState: { model: "icon", overlayMode: "forecast-cloud" } } }) }));
 import NavTabs from "@/components/NavTabs";
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("compact navigation height reservation", () => {

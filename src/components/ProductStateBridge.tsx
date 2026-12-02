@@ -45,7 +45,10 @@ export default function ProductStateBridge() {
     }
 
     if (!signature) {
+      const firstApplication = applied.current === null;
       applied.current = { raw: applicationKey, canonical: applicationKey };
+      // A suspended URL bridge can hydrate after the user has chosen a layer.
+      if (firstApplication && state.cloudState.overlayMode !== "forecast-cloud") return;
       setForecastTheme("star");
       if (pathname === "/") {
         setMapWorkspace("tonight");

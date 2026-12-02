@@ -9,10 +9,12 @@ interface DirectorySite extends Coordinate { id: string; name: string }
 
 export default function TopicMapSearch<T extends DirectorySite>({
   sites,
+  directoryLoading = false,
   onSite,
   onCoordinate,
 }: {
   sites: readonly T[];
+  directoryLoading?: boolean;
   onSite: (site: T) => void;
   onCoordinate: (point: Coordinate) => void;
 }) {
@@ -44,6 +46,9 @@ export default function TopicMapSearch<T extends DirectorySite>({
         {matches.map((site) => <button key={site.id} type="button" role="option" aria-selected={false}
           onMouseDown={(event) => event.preventDefault()} onClick={() => pick(site)}>{site.name}</button>)}
       </div> : null}
+      {open && query.trim() && !matches.length && directoryLoading ? (
+        <div className="topic-map-search-results" role="status" style={{ padding: "8px 12px" }}>正在加载点位目录…</div>
+      ) : null}
     </div>
     <button type="button" className="topic-map-locate" aria-label="在地图定位我的位置" disabled={loading || !ready} onClick={locate}>
       {loading ? "定位中" : "定位"}

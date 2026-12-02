@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import { locationIdentity, sameLocationIdentity } from "@/lib/locationIdentity";
-import { useStore } from "@/lib/store";
+import { StoreContext } from "@/lib/storeContext";
 import { buildProductHref, readProductLinkContext, type ProductLinkContext } from "@/lib/productRoutes";
 
 /** Prerender skeleton: same four entries so header width never jumps. */
@@ -50,14 +50,14 @@ export default function NavTabs() {
   }, []);
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { state } = useStore();
+  const store = useContext(StoreContext);
   const hydrated = useSyncExternalStore(
     () => () => undefined,
     () => true,
     () => false,
   );
 
-  const navigationState = hydrated ? state : null;
+  const navigationState = hydrated ? store?.state : null;
   const incomingContext = readProductLinkContext(searchParams);
   const selectedLocation = navigationState?.selectedLocation;
   // Keep scoped catalogue assertions through the coordinate-only home store,
@@ -67,8 +67,9 @@ export default function NavTabs() {
       ? incomingContext.identity
       : locationIdentity(selectedLocation, selectedLocation.id.startsWith("finder-") ? "observing" : "coordinate")
     : null;
-  const navigationContext: ProductLinkContext = pathname === "/fireglow" || pathname === "/cloudsea"
-    ? readProductLinkContext(searchParams)
+  const isTopic = pathname === "/fireglow" || pathname === "/cloudsea";
+  const navigationContext: ProductLinkContext = isTopic
+    ? incomingContext
     : navigationState
     ? {
         location: navigationState.selectedLocation,
@@ -87,15 +88,11 @@ export default function NavTabs() {
     : {};
 
   const sitesHref = buildProductHref("/sites", navigationContext);
-  const homeContext: ProductLinkContext = navigationState
-    ? {
-        ...navigationContext,
-        overlay:
-          navigationState.cloudState.overlayMode === "night-lights"
-            ? "forecast-cloud"
-            : navigationState.cloudState.overlayMode,
-      }
-    : {};
+  const returnOverlay = navigationState?.cloudState.overlayMode;
+  const homeContext: ProductLinkContext = {
+    ...navigationContext,
+    overlay: returnOverlay === "night-lights" ? "forecast-cloud" : returnOverlay,
+  };
   const homeHref = buildProductHref("/", homeContext, {
     includeNight: navigationContext.contextVersion === 2,
   });

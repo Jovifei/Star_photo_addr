@@ -1,9 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
-import { Suspense } from "react";
-import { StoreProvider } from "@/lib/store";
+import AppSession from "@/components/AppSession";
 import { currentNightKey, initialForecastTime } from "@/lib/nighttime";
-import ProductStateBridge from "@/components/ProductStateBridge";
 import VisualViewportSize from "@/components/VisualViewportSize";
 import SiteFilingFooter from "@/components/SiteFilingFooter";
 import { MobileViewportProvider } from "@/hooks/useMobilePanelViewport";
@@ -70,8 +68,7 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const initialNow = new Date().toISOString();
-  const now = new Date(initialNow);
+  const now = new Date();
   const initialClock = { night: currentNightKey(now), forecastTime: initialForecastTime(now) };
   const userAgent = (await headers()).get("user-agent") ?? "";
   const initialMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent);
@@ -79,14 +76,11 @@ export default async function RootLayout({
     <html lang="zh-CN" className="h-full">
       <body className="min-h-full antialiased">
         <MobileViewportProvider initialMobile={initialMobile}>
-          <StoreProvider initialNow={initialNow} initialClock={initialClock}>
-            <VisualViewportSize />
-            <Suspense fallback={null}>
-              <ProductStateBridge />
-            </Suspense>
+          <VisualViewportSize />
+          <AppSession initialNow={now.toISOString()} initialClock={initialClock}>
             {children}
-            <SiteFilingFooter />
-          </StoreProvider>
+          </AppSession>
+          <SiteFilingFooter />
         </MobileViewportProvider>
       </body>
     </html>
