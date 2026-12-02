@@ -172,12 +172,20 @@ async function selectTaizijian(page: Page) {
   await page.getByRole("option", { name: "临安太子尖" }).click();
 }
 
+function cloudSeaExpiryFixture() {
+  const date = shanghaiDateKey();
+  // Keep the expiry interval within the same Shanghai date.
+  const clockTime = new Date(`${date}T12:00:00+08:00`);
+  const sourceTime = new Date(clockTime.getTime() - 60_000).toISOString();
+  const body = snapshot(date);
+  body.generatedAt = clockTime.toISOString();
+  for (const source of body.provenance.sourcesBySite["cs-taizijian"]) source.sourceFetchedAt = sourceTime;
+  return { clockTime, body, sourceTime };
+}
+
 test("CloudSea retained source expires on an idle page without a new request", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "使用受控时钟验证云海来源过期");
-  const clockTime = new Date();
-  const sourceTime = new Date(clockTime.getTime() - 60_000);
-  const body = snapshot(shanghaiDateKey());
-  for (const source of body.provenance.sourcesBySite["cs-taizijian"]) source.sourceFetchedAt = sourceTime.toISOString();
+  const { clockTime, body } = cloudSeaExpiryFixture();
   let requests = 0;
   await page.clock.install({ time: clockTime });
   await page.route("**/api/cloudsea/snapshot**", async (route) => {
@@ -253,9 +261,7 @@ test("CloudSea peek reports a failed refresh while retaining fresh selected evid
 
 test("CloudSea desktop discloses expiry without requesting or rewriting source times", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "桌面来源过期提示");
-  const clockTime = new Date();
-  const body = snapshot(shanghaiDateKey());
-  const sourceTime = body.provenance.sourcesBySite["cs-taizijian"][0].sourceFetchedAt;
+  const { clockTime, body, sourceTime } = cloudSeaExpiryFixture();
   let requests = 0;
   await page.clock.install({ time: clockTime });
   await page.route("**/api/cloudsea/snapshot**", async (route) => {
