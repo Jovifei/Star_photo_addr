@@ -7,12 +7,12 @@ import type { Map as LeafletMap } from "leaflet";
 import { useStore } from "@/lib/store";
 import type { ViewportRecommendation } from "@/lib/viewportRecommendations";
 import MapSetup from "@/components/MapSetup";
-import CloudTimeline from "@/components/CloudTimeline";
 import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import { useClientReady } from "@/hooks/useClientReady";
 import { isForecastModel } from "@/lib/forecastPolicy";
 import { readProductLinkContext } from "@/lib/productRoutes";
 
+const CloudTimeline = dynamic(() => import("@/components/CloudTimeline"));
 const MapCanvas = dynamic(() => import("@/components/MapCanvas"), {
   ssr: false,
   loading: () => <div className="map-canvas" />,
@@ -108,7 +108,8 @@ export default function MapStage({
         />
         <MapSetup hidden={ready} />
       </div>
-      <CloudTimeline hidden={mobile} initiallySelected={initialTimelineSelection} initialWorkspace={initialWorkspace} />
+      {/* The desktop rail owns mobile time synchronization after hydration, but has no mobile first-paint UI. */}
+      {(!mobile || clientReady) && <CloudTimeline hidden={mobile} initiallySelected={initialTimelineSelection} initialWorkspace={initialWorkspace} />}
     </section>
   );
 }

@@ -6,14 +6,13 @@ import { createContext, useContext, useCallback, useEffect, useMemo, useState } 
 import { ChevronDown, ChevronUp, Pause, Play } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { NIGHT_END, NIGHT_START } from "@/lib/constants";
-import { forecastTimeWindow, formatHourWithDate, formatNightLabel, nightRangeKeys } from "@/lib/nighttime";
+import { buildNightTimes, forecastTimeWindow, formatHourWithDate, formatNightLabel, nightRangeKeys } from "@/lib/nighttime";
 import { HOURS_PER_NIGHT } from "@/lib/nighttime";
 import { isInNight } from "@/lib/nighttime";
 import { aggregateForecastHour, getValuesAtTime } from "@/lib/cloudGrid";
 import { forecastSourceFetchedAt, missingNightInputs, scoreCoreWeather } from "@/lib/forecastIntegrity";
 import { presentHourlyDataValidity } from "@/lib/dataPresentation";
 import type { CloudGridData, HourWeather, SatelliteFrame } from "@/lib/types";
-import HourlyForecastMatrix, { buildNightTimes } from "@/components/HourlyForecastMatrix";
 import { useNightEvidence } from "@/hooks/useNightEvidence";
 
 const TimelineExpansion = createContext(false);
@@ -26,6 +25,9 @@ const CloudTimelineSurface = dynamic(() => import("./CloudTimelineSurface"), {
   ssr: false,
   // Reserve the initial rail geometry without exposing buttons before they work.
   loading: TimelineLoading,
+});
+const HourlyForecastMatrix = dynamic(() => import("./HourlyForecastMatrix"), {
+  loading: () => <div className="cloud-observation-note" role="status">正在加载小时预报…</div>,
 });
 
 const RANGE_OPTIONS: Array<{ value: 1 | 5 | 7; label: string }> = [

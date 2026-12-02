@@ -186,6 +186,16 @@ export function isInNightRange(timeString: string, nightKeys: string[]): boolean
 /** Number of hourly ticks in a single night window: 20→23 (4h) + 00→05 (6h) = 10. */
 export const HOURS_PER_NIGHT = (24 - NIGHT_START) + (NIGHT_END + 1);
 
+export function buildNightTimes(nightKey: string): string[] {
+  const [year, month, day] = nightKey.split("-").map(Number);
+  return Array.from({ length: HOURS_PER_NIGHT }, (_, index) => {
+    const hour = (NIGHT_START + index) % 24;
+    const offset = hour <= NIGHT_END ? 1 : 0;
+    const date = new Date(Date.UTC(year, month - 1, day + offset));
+    return `${date.toISOString().slice(0, 10)}T${pad2(hour)}:00`;
+  });
+}
+
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
 /** Human-readable night window, e.g. "20:00–次日05:00". */

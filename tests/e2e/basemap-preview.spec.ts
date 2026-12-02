@@ -104,7 +104,10 @@ async function siteMarker(page: Page, target: { latitude: number; longitude: num
 test("pending basemap stays below the real weather overlay and an interactive site marker", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "桌面图层叠放验证");
   const release = await holdTiles(page, 200);
+  let releaseSnapshot!: () => void;
+  const snapshotGate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
   await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    await snapshotGate;
     const url = new URL(route.request().url());
     const date = url.searchParams.get("date");
     const window = {
@@ -129,6 +132,9 @@ test("pending basemap stays below the real weather overlay and an interactive si
     await expect(preview).toBeVisible();
     const map = page.locator(".leaflet-container").first();
     const overlay = map.getByRole("img", { name: "云海条件指数点位插值色面" });
+    await expect(map).toHaveAttribute("data-map-center", /.+/);
+    await expect(overlay).toHaveCount(0);
+    releaseSnapshot();
     await expect(overlay).toBeVisible();
     const { marker, index } = await siteMarker(page, { latitude: 30.1755988, longitude: 118.899697, minimumWidth: 13 });
     await expect(marker).toBeVisible();
@@ -166,7 +172,7 @@ test("pending basemap stays below the real weather overlay and an interactive si
     await expect(preview).toBeVisible();
     await page.mouse.click(geometry.markerHit!.x, geometry.markerHit!.y);
     await expect(page.locator(".cloudsea-popup")).toContainText("临安太子尖");
-  } finally { release(); }
+  } finally { releaseSnapshot(); release(); }
 });
 
 for (const topic of [
@@ -200,8 +206,11 @@ for (const topic of [
       } });
     });
     await page.goto(`${topic.path}?model=${topic.model}`);
-    const { marker } = await siteMarker(page, topic);
+    const { map, marker } = await siteMarker(page, topic);
     await expect(marker).toBeVisible();
+    if (topic.path === "/fireglow") {
+      await expect(map.getByRole("img", { name: "火烧云条件指数分布色块" })).toBeVisible();
+    }
     const touchPoint = await marker.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;

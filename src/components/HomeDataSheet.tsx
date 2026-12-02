@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { resolveWallHour } from "@/lib/absoluteForecastTime";
 import { forecastSourceFetchedAt } from "@/lib/forecastIntegrity";
@@ -7,8 +8,9 @@ import { useStore } from "@/lib/store";
 import { useNightEvidence } from "@/hooks/useNightEvidence";
 import { buildDecisionSummary } from "@/lib/decisionSummary";
 import MobileDataSheet from "@/components/MobileDataSheet";
-import CloudTimeline from "@/components/CloudTimeline";
 import SourcePopover from "@/components/SourcePopover";
+
+const CloudTimeline = dynamic(() => import("@/components/CloudTimeline"));
 
 export default function HomeDataSheet({ children, compactContent, candidatePane }: {
   children: ReactNode;

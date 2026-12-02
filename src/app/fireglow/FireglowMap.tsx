@@ -19,20 +19,19 @@ import { markerLevelFor } from "@/lib/markerStatus";
 import type { Coordinate } from "@/lib/nearbyDirectorySites";
 import type { LatLngTuple, Map as LeafletMap } from "leaflet";
 import type { RankedSite } from "./FireglowApp";
-import type { ProbabilityOverlay } from "@/lib/fireglowOverlay";
+import { buildProbabilityOverlay } from "@/lib/fireglowOverlay";
 import type { FireGlowProbabilityLevel } from "@/lib/fireglow";
 import { fireGlowWindowLabel } from "@/lib/fireglowWindowStatus";
 import { useMapViewportSites } from "@/hooks/useMapViewportSites";
 
 export default function FireglowMap({
-  ranked, selectedId, pickedPoint, overlay, onMapReady, initialView,
+  ranked, selectedId, pickedPoint, onMapReady, initialView,
   levelColors, unknownMarkerColor, onSelect, onPick, onBasemapReady,
 }: {
   ranked: RankedSite[];
   initialView: { latitude: number; longitude: number; zoom: number };
   selectedId: string | null;
   pickedPoint: Coordinate | null;
-  overlay: ProbabilityOverlay | null;
   onMapReady: (map: LeafletMap | null) => void;
   levelColors: Record<FireGlowProbabilityLevel, string>;
   unknownMarkerColor: string;
@@ -41,6 +40,12 @@ export default function FireglowMap({
   onBasemapReady: () => void;
 }) {
   const onSelectRef = useRef(onSelect);
+  const overlay = useMemo(() => {
+    if (!ranked.length) return null;
+    return buildProbabilityOverlay(
+      ranked.map(({ latitude, longitude, window }) => ({ latitude, longitude, score: window.score })),
+    );
+  }, [ranked]);
   useLayoutEffect(() => { onSelectRef.current = onSelect; }, [onSelect]);
   const selectSite = useCallback((id: string) => onSelectRef.current(id), []);
   return (

@@ -65,6 +65,9 @@ test("server viewport hint keeps mobile sidebars out of the initial HTML", async
     await expect(page.getByTestId("workspace-input").locator(".candidate-leaderboard")).toBeVisible();
   } else {
     expect(hasDesktopCandidates).toBe(false);
+    const hasHiddenTimeline = await page.evaluate(html =>
+      !!new DOMParser().parseFromString(html, "text/html").querySelector(".map-stage > .cloud-timeline"), html);
+    expect(hasHiddenTimeline).toBe(false);
   }
   await expect(page.locator(".leaflet-container")).toBeVisible();
   expect(errors).toEqual([]);

@@ -12,6 +12,8 @@ import type { HourWeather } from "@/lib/types";
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/open-meteo.json", import.meta.url), "utf8"));
 const selectedUrl = "/?lat=30.4694&lng=119.5978&name=%E5%A4%A9%E8%8D%92%E5%9D%AA&model=icon&overlay=forecast-cloud";
 
+const candidatePointUrl = "/?lat=30.1755988&lng=118.899697&name=太子尖&model=gfs";
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.clear();
@@ -308,18 +310,23 @@ test("candidate batch recovers once after transient failure without manual refre
     }
     return route.fallback();
   });
-  await page.goto(selectedUrl);
+  await page.goto(candidatePointUrl);
   if (info.project.name === "mobile") await expandMobileDataSheet(page);
   await expect(page.locator(".star-window-table")).toBeVisible();
   const failureResponse = page.waitForResponse((response) => response.status() === 503 && isCandidateBatch(new URL(response.url())));
   releaseFailure();
   await failureResponse;
   const status = page.getByTestId("candidate-forecast-request-status");
+  const card = page.getByRole("group", { name: "太子尖 候选预报", exact: true });
   // Give React animation frames even while the recovery clock is paused.
   await expect.poll(async () => {
     await page.clock.runFor(16);
     return (await status.allTextContents()).join(" ");
   }).toContain("天气服务暂时不可用");
+  await expect(card).toBeVisible();
+  await expect(card.locator(".candidate-status-pill")).toHaveText("请求失败");
+  await expect(card.getByTestId("candidate-provenance")).toContainText("天气服务暂时不可用");
+  await expect(card.locator(".candidate-score-number strong")).toHaveText("—");
   // The response and recovery timer share the frozen failure instant.
   await page.clock.pauseAt(new Date(firstFailureTime + 59_000));
   expect(attempts).toBe(1);
@@ -330,12 +337,15 @@ test("candidate batch recovers once after transient failure without manual refre
     return status.count();
   }).toBe(0);
   await expect(page.locator(".star-window-table .cell-score").first()).toHaveText(/^\d+$/);
+  await expect(card.locator(".candidate-score-number strong")).toHaveText(/^\d+$/);
 });
 
 test("mobile waits until the candidate panel opens before loading candidate forecasts", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "mobile data sheet owns the candidate comparison");
   await page.setViewportSize({ width: 390, height: 844 });
   const candidateBatches: Array<{ model: string; count: number }> = [];
+  let releaseCandidates!: () => void;
+  const responseGate = new Promise<void>((resolve) => { releaseCandidates = resolve; });
 
   await page.route("**/api/forecast?**", async (route) => {
     const url = new URL(route.request().url());
@@ -344,6 +354,7 @@ test("mobile waits until the candidate panel opens before loading candidate fore
     const model = url.searchParams.get("model") ?? "best_match";
     if (model === "best_match" && latitudes.length > 1) {
       candidateBatches.push({ model, count: latitudes.length });
+      await responseGate;
     }
     const locations = buildNormalizedForecasts(fixture, latitudes, longitudes, 14, model);
     await route.fulfill({
@@ -362,7 +373,7 @@ test("mobile waits until the candidate panel opens before loading candidate fore
       && response.status() === 200;
   });
 
-  await page.goto("/?lat=30.1755988&lng=118.899697&name=太子尖&model=gfs");
+  await page.goto(candidatePointUrl);
   await selectedForecast;
   const sheet = page.getByTestId("mobile-data-sheet");
   await expect(sheet).toHaveAttribute("data-level", "peek");
@@ -372,10 +383,20 @@ test("mobile waits until the candidate panel opens before loading candidate fore
   await expect(page.locator(".map-canvas.leaflet-container")).toBeVisible();
   expect(candidateBatches).toEqual([]);
 
-  await expandMobileDataSheet(page);
-  await expect.poll(() => candidateBatches).toEqual([{ model: "best_match", count: 17 }]);
   const candidates = sheet.locator(".mobile-sheet-candidates");
-  await expect(candidates.locator(".candidate-card")).toHaveCount(17);
+  const card = candidates.getByRole("group", { name: "太子尖 候选预报", exact: true });
+  try {
+    await expandMobileDataSheet(page);
+    await expect.poll(() => candidateBatches).toEqual([{ model: "best_match", count: 17 }]);
+    await expect(candidates.locator(".candidate-card")).toHaveCount(17);
+    await expect(card).toBeVisible();
+    await expect(card.locator(".candidate-status-pill")).toHaveText("加载中");
+    await expect(card).not.toContainText(/数据不足|请求失败/);
+    await expect(card.locator(".candidate-metrics-row")).toContainText("窗口 —");
+    await expect(card.locator(".candidate-score-number strong")).toHaveText("—");
+  } finally {
+    releaseCandidates();
+  }
   await expect(candidates.getByTestId("candidate-provenance").first()).toContainText("最佳匹配");
   await expect.poll(async () => candidates.locator(".candidate-score-number strong").first().textContent()).toMatch(/^\d+$/);
 });

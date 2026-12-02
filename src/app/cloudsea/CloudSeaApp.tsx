@@ -31,7 +31,6 @@ import {
   type CloudSeaSnapshot,
   type CloudSeaWindowScore,
 } from "@/lib/cloudsea";
-import { buildProbabilityOverlay } from "@/lib/cloudseaOverlay";
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
@@ -389,21 +388,6 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     [rankedSites, scoreThreshold],
   );
 
-  const overlayPoints = useMemo(
-    () =>
-      rankedSites.map((ranked) => ({
-        latitude: ranked.site.latitude,
-        longitude: ranked.site.longitude,
-        score: ranked.window.score,
-      })),
-    [rankedSites],
-  );
-
-  const conditionOverlay = useMemo(() => {
-    if (typeof window === "undefined") return null;
-    return buildProbabilityOverlay(overlayPoints);
-  }, [overlayPoints]);
-
   const selectedRanked = useMemo(() => {
     if (!selectedSiteId) return null;
     return (
@@ -612,7 +596,6 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             rankedSites={rankedSites}
             selectedSiteId={selectedSiteId}
             pickedPoint={pickedPoint}
-            conditionOverlay={conditionOverlay}
             onBasemapReady={() => setBasemapReady(true)}
             onMapReady={mapFocus.setMap}
             levelColors={LEVEL_COLORS}

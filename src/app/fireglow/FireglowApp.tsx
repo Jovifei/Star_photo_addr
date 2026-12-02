@@ -20,7 +20,6 @@ import type { FireGlowProbabilityLevel, FireGlowSnapshot, FireGlowWindowScore } 
 import { fireGlowBandLabel, FIRE_GLOW_INDEX_BANDS } from "@/lib/fireglow";
 import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality } from "@/lib/fireglowQuality";
 import { countFireGlowDataSites, fireGlowWindowLabel, fireGlowWindowStatus, hasFireGlowWindowData } from "@/lib/fireglowWindowStatus";
-import { buildProbabilityOverlay } from "@/lib/fireglowOverlay";
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import { formatCalendarDate, formatCompactCalendarDate } from "@/lib/nighttime";
@@ -310,13 +309,6 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
     }).sort((left, right) => (right.window.score ?? -1) - (left.window.score ?? -1));
   }, [activeDates, phase, rangeMode, snapshots]);
 
-  const overlay = useMemo(() => {
-    if (!ranked.length) return null;
-    return buildProbabilityOverlay(
-      ranked.map((site) => ({ latitude: site.latitude, longitude: site.longitude, score: site.window.score })),
-    );
-  }, [ranked]);
-
   const filteredRanked = useMemo(
     () => filterByScoreThreshold(ranked, scoreThreshold, (site) => site.window.score),
     [ranked, scoreThreshold],
@@ -475,7 +467,6 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
             ranked={ranked}
             selectedId={selectedId}
             pickedPoint={pickedPoint}
-            overlay={overlay}
             onMapReady={mapFocus.setMap}
             onBasemapReady={() => setBasemapReady(true)}
             levelColors={LEVEL_COLORS}
