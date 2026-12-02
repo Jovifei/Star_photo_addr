@@ -1,0 +1,214 @@
+
+import { expect, test } from "./offline-test.js";
+import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
+import { CLOUD_SEA_EMPTY_WINDOW, CLOUD_SEA_SCORE_VERSION } from "../../src/lib/cloudsea";
+import { CLOUD_SEA_SITES } from "../../src/lib/cloudseaSites";
+import { PRESSURE_PROVIDER_QUALITY_SCHEMA, PRESSURE_PROVIDER_VALIDATOR_VERSION } from "../../src/lib/pressureProviderIntegrity";
+
+const ids = ["cs-taizijian", "cs-qianniugang"];
+const first = CLOUD_SEA_SITES.find((site) => site.id === ids[0])!;
+const second = CLOUD_SEA_SITES.find((site) => site.id === ids[1])!;
+const total = CLOUD_SEA_SITES.length;
+
+function calendar(now: Date) {
+  const today = now.toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const noon = Date.parse(today + "T12:00:00Z");
+  const [tomorrow, after] = [1, 2].map((offset) => new Date(noon + offset * 86_400_000).toISOString().slice(0, 10));
+  return { today, tomorrow, after };
+}
+
+function snapshot(date: string, now: Date, { old = false, surfaceOnly = false, allTied = false } = {}) {
+  const siteIds = allTied ? [...ids, "cs-longwangshan"] : ids;
+  const at = now.getTime() - (old ? 31 * 60_000 : 0);
+  const { generatedAt, provenance } = freshCloudSeaFixture(siteIds, at);
+  if (surfaceOnly) for (const id of ids) provenance.sourcesBySite[id] = provenance.sourcesBySite[id].filter((source) => source.dataset === "surface");
+  const window = (score: number) => ({
+    ...CLOUD_SEA_EMPTY_WINDOW,
+    score: surfaceOnly ? null : score,
+    conditionLabel: surfaceOnly ? null : score + "/100",
+    peakTime: surfaceOnly ? null : "06:00",
+    coverage: { expectedHours: 4, surfaceValidHours: 4, scoreableHours: surfaceOnly ? 0 : 4, pressureHours: surfaceOnly ? 0 : 4 },
+    pressureStatus: surfaceOnly ? "unavailable" : "available",
+    lowCloud: 55, midCloud: 10, highCloud: 20, humidity: 75, windSpeed: 3,
+  });
+  const available = surfaceOnly ? 0 : siteIds.length;
+  return {
+    date, model: "gfs", scoreVersion: CLOUD_SEA_SCORE_VERSION,
+    pressureQualitySchema: PRESSURE_PROVIDER_QUALITY_SCHEMA,
+    pressureQualityValidatorVersion: PRESSURE_PROVIDER_VALIDATOR_VERSION,
+    generatedAt, provenance, stale: old, source: "合成回归夹具",
+    surface: { status: "available", availableSites: total, totalSites: total, failedSites: 0 },
+    pressure: { status: "partial", availableSites: available, totalSites: total, failedSites: total - available,
+      receivedSites: total, partialSites: total - available, receiptCountsVerified: true },
+    sites: Object.fromEntries(siteIds.map((id, index) => [id, { morning: window(allTied ? 25 : 80 - index), evening: window(allTied ? 25 : 70 - index) }])),
+  };
+}
+
+test("云海首屏先读当前日，然后按顺序逐日呈现冷读结果", async ({ page }, info) => {
+  const now = new Date();
+  const { today, tomorrow, after } = calendar(now);
+  await page.clock.setFixedTime(now);
+  const requests: Array<{ date: string; cacheOnly: boolean; force: boolean }> = [];
+  let releaseAfter!: () => void;
+  const afterGate = new Promise<void>((resolve) => { releaseAfter = resolve; });
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const date = params.get("date")!;
+    const cacheOnly = params.get("cache_only") === "1";
+    requests.push({ date, cacheOnly, force: params.get("refresh") === "1" });
+    if (cacheOnly) return route.fulfill({ status: 429, headers: { "Retry-After": "60" }, json: { error: "cache-only-miss" } });
+    if (date === after) await afterGate;
+    return route.fulfill({ json: snapshot(date, now) });
+  });
+  await page.goto("/cloudsea?phase=morning");
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  try {
+    await expect(outlook.getByRole("button", { name: "明日 " + first.name + "证据" })).toBeVisible();
+    await expect(outlook.getByRole("button", { name: "明日 " + second.name + "证据" })).toBeVisible();
+    await expect(outlook.getByRole("button", { name: "后日排行" })).toContainText("读取中");
+  } finally { releaseAfter(); }
+  await expect(outlook.getByRole("button", { name: "后日 " + first.name + "证据" })).toBeVisible();
+  await expect(outlook).toContainText("有效评分 2/" + total);
+  await expect(outlook).toContainText("压力层完整 2/" + total);
+  await expect(outlook).toContainText("Open-Meteo · 最早采集");
+  expect(requests.filter((request) => !request.cacheOnly).map((request) => request.date))
+    .toEqual([today, tomorrow, after]);
+  expect(requests.filter((request) => request.cacheOnly).map((request) => request.date).sort())
+    .toEqual([tomorrow, after]);
+  expect(requests.every((request) => !request.force)).toBe(true);
+  if (info.project.name === "mobile") {
+    const overview = await outlook.boundingBox();
+    const map = await page.locator(".cloudsea-map-pane").boundingBox();
+    expect(overview!.y).toBeLessThan(map!.y);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
+  }
+  await outlook.getByRole("button", { name: "明日 " + first.name + "证据" }).click();
+  await expect(page.getByRole("group", { name: "预报日期选择" }).getByRole("button", { name: /明日/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  const evidence = info.project.name === "mobile"
+    ? page.locator(".mobile-data-sheet").getByTestId("cloudsea-window-evidence")
+    : page.locator(".cloudsea-site-detail");
+  await expect(evidence).toBeVisible();
+});
+
+test("云海旧证据、缺压层及真实供应商冷却分别呈现", async ({ page }) => {
+  const now = new Date();
+  const { tomorrow, after } = calendar(now);
+  await page.clock.install({ time: now });
+  let afterReads = 0;
+  const requests: URL[] = [];
+  await page.route("**/api/cloudsea/snapshot**", (route) => {
+    const url = new URL(route.request().url());
+    requests.push(url);
+    const date = url.searchParams.get("date")!;
+    const cacheOnly = url.searchParams.has("cache_only");
+    if (date === tomorrow && cacheOnly) return route.fulfill({ json: snapshot(date, now, { old: true }) });
+    if (date === tomorrow) return route.fulfill({ status: 503, json: { error: "source unavailable" } });
+    if (date === after && cacheOnly) return route.fulfill({ json: { ...snapshot(date, now), model: "icon" } });
+    if (date === after && ++afterReads === 1) return route.fulfill({ status: 429,
+      headers: { "Retry-After": "2" }, json: { error: "provider-cooldown" } });
+    return route.fulfill({ json: snapshot(date, now, { surfaceOnly: date === after }) });
+  });
+  await page.goto("/cloudsea");
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  await expect(outlook.getByRole("button", { name: "明日排行" })).toContainText("旧数据");
+  await expect(outlook).toContainText("仅供参考");
+  await expect(outlook.getByRole("button", { name: "供应商冷却中" })).toBeDisabled();
+  expect(afterReads).toBe(1);
+  expect(requests.filter((url) => url.searchParams.get("date") === tomorrow && !url.searchParams.has("cache_only")))
+    .toHaveLength(1);
+  await page.clock.fastForward(2_100);
+  await outlook.getByRole("button", { name: "重试缺失日期" }).click();
+  await expect(outlook.getByRole("button", { name: "后日排行" })).toContainText("部分覆盖");
+  await expect(outlook.getByRole("button", { name: "后日 " + first.name + "证据" })).toContainText("仅天气证据");
+  await expect(outlook).toContainText("压力层完整 0/" + total);
+  await expect(outlook).toContainText("有效评分 0/" + total);
+  expect(requests.some((url) => url.searchParams.get("refresh") === "1")).toBe(false);
+});
+
+test("继承的 BEST_MATCH 需显式切 GFS，保留点位和所选日期", async ({ page }) => {
+  const now = new Date();
+  const { tomorrow } = calendar(now);
+  await page.clock.setFixedTime(now);
+  const reads: string[] = [];
+  await page.route("**/api/cloudsea/snapshot**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const model = params.get("model");
+    const date = params.get("date")!;
+    if (!params.has("cache_only")) reads.push(model + "|" + date);
+    return route.fulfill({ json: { ...snapshot(date, now, { surfaceOnly: model !== "gfs", allTied: model === "gfs" }), model } });
+  });
+  const state = new URLSearchParams({
+    contextVersion: "2", model: "best_match", phase: "evening", night: tomorrow,
+    sourceScope: "cloudsea", sourceId: first.id, name: first.name,
+    lat: String(first.latitude), lng: String(first.longitude),
+  });
+  await page.goto("/cloudsea?" + state.toString());
+  await expect(page.getByText("当前 BEST_MATCH 模型不提供评分所需的单一原生格压力层证据。")).toBeVisible();
+  await expect.poll(() => reads).toContain("best_match|" + tomorrow);
+  const selected = new URL(page.url()).searchParams;
+  await page.getByRole("button", { name: "用 GFS 比较山峰" }).click();
+  await expect.poll(() => reads).toContain("gfs|" + tomorrow);
+  const next = new URL(page.url()).searchParams;
+  expect(next.get("model")).toBe("gfs");
+  for (const key of ["night", "phase", "sourceId", "lat", "lng"]) {
+    expect(next.get(key)).toBe(selected.get(key));
+  }
+  await expect(page.getByRole("button", { name: "用 GFS 比较山峰" })).toHaveCount(0);
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  await expect(outlook).toContainText("3 座山峰并列最高");
+  await expect(outlook).toContainText("25/100");
+});
+
+test("云海供应商退避时仍读明后日部分缓存，冷却后只补读旧日期", async ({ page }) => {
+  const now = new Date(calendar(new Date()).today + "T12:00:00+08:00");
+  const { today, tomorrow, after } = calendar(now);
+  await page.clock.install({ time: now });
+  const requests: Array<{ date: string; cacheOnly: boolean; allowPartial: boolean; force: boolean }> = [];
+  let releaseToday!: () => void;
+  const todayGate = new Promise<void>((resolve) => { releaseToday = resolve; });
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const date = params.get("date")!;
+    const cacheOnly = params.get("cache_only") === "1";
+    const allowPartial = params.get("allow_partial") === "1";
+    requests.push({ date, cacheOnly, allowPartial, force: params.get("refresh") === "1" });
+    if (date === today) {
+      await todayGate;
+      return route.fulfill({ status: 429, headers: { "Retry-After": "60", "X-Weather-Limit": "temporary" },
+        json: { error: "provider-cooldown" } });
+    }
+    if (cacheOnly) {
+      if (!allowPartial) return route.fulfill({ status: 429, json: { error: "cache-only-miss" } });
+      return route.fulfill({ headers: { "X-Cloudsea-Cache": "cache-only-partial-disk" },
+        json: snapshot(date, now, { old: date === after }) });
+    }
+    return route.fulfill({ json: snapshot(date, now) });
+  });
+  await page.goto("/cloudsea");
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  try {
+    await expect(outlook.getByRole("button", { name: "明日排行" })).toContainText("部分覆盖");
+    await expect(outlook.getByRole("button", { name: "后日排行" })).toContainText("旧数据");
+    await expect(outlook.getByRole("button", { name: "明日 " + first.name + "证据" })).toBeVisible();
+    await expect(outlook.getByRole("button", { name: "后日 " + first.name + "证据" })).toBeVisible();
+    await expect(outlook).toContainText("压力层完整 2/" + total);
+    await expect(outlook).toContainText("仅供参考");
+    expect(requests.filter((request) => request.cacheOnly).sort((a, b) => a.date.localeCompare(b.date))).toEqual([
+      { date: tomorrow, cacheOnly: true, allowPartial: true, force: false },
+      { date: after, cacheOnly: true, allowPartial: true, force: false },
+    ]);
+    expect(requests.filter((request) => !request.cacheOnly)).toEqual([
+      { date: today, cacheOnly: false, allowPartial: false, force: false },
+    ]);
+  } finally { releaseToday(); }
+  await expect(page.getByRole("button", { name: "冷却中", exact: true })).toBeDisabled();
+  expect(requests.filter((request) => !request.cacheOnly).map((request) => request.date)).toEqual([today]);
+
+  await page.clock.fastForward(60_100);
+  await expect(outlook.getByRole("button", { name: "后日排行" })).toContainText("部分覆盖");
+  expect(requests.filter((request) => !request.cacheOnly)).toEqual([
+    { date: today, cacheOnly: false, allowPartial: false, force: false },
+    { date: after, cacheOnly: false, allowPartial: false, force: false },
+  ]);
+});

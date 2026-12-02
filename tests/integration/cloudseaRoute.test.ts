@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rmdir, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { NextRequest } from "next/server";
 import { providerUnits } from "../fixtures/providerUnits";
 import { PROVIDER_VALIDATION_VERSION } from "@/lib/providerWeatherIntegrity";
@@ -135,6 +138,86 @@ afterEach(() => {
 });
 
 describe("GET /api/cloudsea/snapshot", () => {
+
+  it("restores same-date degraded data after a restart without promoting it to cache-only", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-disk-"));
+    const date = "2026-09-21";
+    const file = path.join(directory, "cloudsea-" + date + "-icon.json");
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const rows = Array.from({ length: coordinateCount(url) }, () => combinedEntry(date));
+      if (url.searchParams.get("latitude")?.split(",")[0] === String(CLOUD_SEA_SITES[0].latitude)) {
+        rows[0] = missingPressureEntry(date);
+      }
+      return Response.json(rows);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const query = "date=" + date + "&model=icon";
+      const { GET: firstProcess } = await import("@/app/api/cloudsea/snapshot/route");
+      const first = await firstProcess(request(query));
+      expect(first.headers.get("X-Cloudsea-Cache")).toBe("degraded");
+      const fetched = await first.json();
+      expect(fetched.pressure.availableSites).toBeLessThan(CLOUD_SEA_SITES.length);
+      const memoryOptIn = await firstProcess(request(query + "&cache_only=1&allow_partial=1"));
+      expect(memoryOptIn.status).toBe(200);
+      expect(memoryOptIn.headers.get("X-Cloudsea-Cache")).toBe("cache-only-partial-memory");
+      const saved = JSON.parse(await readFile(file, "utf8"));
+      expect(saved.provenance).toEqual(fetched.provenance);
+
+      vi.resetModules();
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      const cached = await restarted(request(query));
+      expect(cached.headers.get("X-Cloudsea-Cache")).toBe("degraded-disk");
+      expect(cached.headers.get("Cache-Control")).toBe("no-store");
+      const restored = await cached.json();
+      expect(restored.generatedAt).toBe(fetched.generatedAt);
+      expect(restored.provenance).toEqual(fetched.provenance);
+      expect(restored.pressure).toEqual(fetched.pressure);
+      expect(restored.sites).toEqual(fetched.sites);
+      const withoutQualification = await restarted(request(query + "&cache_only=1"));
+      expect(withoutQualification.status).toBe(429);
+      expect(withoutQualification.headers.get("X-Cloudsea-Cache")).toBe("cache-only-miss");
+      const diskOptIn = await restarted(request(query + "&cache_only=1&allow_partial=1"));
+      expect(diskOptIn.status).toBe(200);
+      expect(diskOptIn.headers.get("X-Cloudsea-Cache")).toBe("cache-only-partial-disk");
+      expect(diskOptIn.headers.has("Retry-After")).toBe(false);
+      expect((await diskOptIn.json()).stale).toBe(false);
+      const otherModel = await restarted(request("date=" + date + "&model=best_match&cache_only=1&allow_partial=1"));
+      expect(otherModel.status).toBe(429);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      vi.advanceTimersByTime(31 * 60_000);
+      const oldOptIn = await restarted(request(query + "&cache_only=1&allow_partial=1"));
+      expect(oldOptIn.headers.get("X-Cloudsea-Cache")).toBe("cache-only-partial-disk");
+      expect((await oldOptIn.json()).stale).toBe(true);
+      const failingProvider = vi.fn(async () => Response.json({ reason: "provider cooldown" }, {
+        status: 429, headers: { "Retry-After": "34" },
+      }));
+      vi.stubGlobal("fetch", failingProvider);
+      const fallback = await restarted(request(query));
+      expect(failingProvider).toHaveBeenCalled();
+      expect(fallback.status).toBe(200);
+      expect(fallback.headers.get("Retry-After")).toBe("34");
+      expect(fallback.headers.get("X-Cloudsea-Cache")).toBe("degraded-stale-on-error");
+      const old = await fallback.json();
+      expect(old).toMatchObject({ stale: true, generatedAt: fetched.generatedAt, pressure: fetched.pressure,
+        sites: fetched.sites, provenance: fetched.provenance });
+      expect(old.refreshError).toContain("部分真实数据");
+
+      vi.advanceTimersByTime(6 * 60 * 60_000);
+      const expired = await restarted(request(query + "&cache_only=1&allow_partial=1"));
+      expect(expired.status).toBe(429);
+      expect(expired.headers.get("X-Cloudsea-Cache")).toBe("cache-only-miss");
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(file).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
   it("takes surface and pressure from the same native-grid response without a separate surface request", async () => {
     const requested: URL[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {

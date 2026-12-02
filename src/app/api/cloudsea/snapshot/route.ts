@@ -3,6 +3,7 @@ import { PROVIDER_VALIDATION_VERSION } from "@/lib/providerWeatherIntegrity";
 import { NextRequest, NextResponse } from "next/server";
 import { getShanghaiDate } from "@/data/observingSites/catalog";
 import { CLOUD_SEA_SITES } from "@/lib/cloudseaSites";
+import { readCloudSeaSnapshot, writeCloudSeaSnapshot } from "@/lib/cloudseaSnapshotStore";
 import {
   buildCloudSeaSnapshot,
   CLOUD_SEA_SCORE_VERSION,
@@ -70,11 +71,11 @@ const degradedCache = new Map<string, CachedSnapshot>();
 const inFlight = new Map<string, Promise<CloudSeaSnapshot>>();
 const lastForceAt = new Map<string, number>();
 
-function rememberSnapshot(store: Map<string, CachedSnapshot>, key: string, snapshot: CloudSeaSnapshot) {
+function rememberSnapshot(store: Map<string, CachedSnapshot>, key: string, snapshot: CloudSeaSnapshot, at = Date.now()) {
   // Refresh insertion order so the cap behaves as an LRU-like bound instead of
   // evicting a recently refreshed key merely because it was first inserted long ago.
   store.delete(key);
-  store.set(key, { snapshot, at: Date.now() });
+  store.set(key, { snapshot, at });
   while (store.size > CACHE_MAX_ENTRIES) {
     const oldest = store.keys().next().value as string | undefined;
     if (oldest === undefined) break;
@@ -258,8 +259,31 @@ export async function GET(request: NextRequest) {
   }
 
   const key = `${date}|${model}`;
+  const persisted = !usableStaleCache(key) ? await readCloudSeaSnapshot(date, model) : null;
+  const restored = persisted ? { snapshot: persisted, at: Date.parse(persisted.generatedAt) } : null;
+  if (restored && cacheAgeMs(restored) <= STALE_TTL_MS && isCacheableSnapshot(restored.snapshot)) {
+    rememberSnapshot(cache, key, restored.snapshot, restored.at);
+  }
+
+  const usablePartial = () => [degradedCache.get(key), restored]
+    .filter((entry): entry is CachedSnapshot => Boolean(entry &&
+      entry.snapshot.date === date && entry.snapshot.model === model &&
+      isCoverageDegraded(entry.snapshot) && cacheAgeMs(entry) <= STALE_TTL_MS))
+    .sort((first, second) => cacheAgeMs(first) - cacheAgeMs(second))[0];
+
   if (params.get("cache_only") === "1") {
     const retained = usableStaleCache(key)?.snapshot;
+    if (!retained && params.get("allow_partial") === "1") {
+      const partial = usablePartial();
+      if (partial) {
+        return snapshotJson(withCacheFreshness(partial, partial.snapshot.refreshError ?? degradationMessage(partial.snapshot)), {
+          headers: {
+            "Cache-Control": "no-store",
+            "X-Cloudsea-Cache": partial === restored ? "cache-only-partial-disk" : "cache-only-partial-memory",
+          },
+        });
+      }
+    }
     if (!retained) return snapshotJson({ error: "cache-only-miss" }, { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "60", "X-Cloudsea-Cache": "cache-only-miss" } });
     return snapshotJson({ ...retained, stale: Boolean(retained.stale) || snapshotSourceAgeMs(retained.provenance) > TTL_MS }, { headers: { "Cache-Control": "no-store", "X-Cloudsea-Cache": "cache-only" } });
   }
@@ -316,6 +340,13 @@ export async function GET(request: NextRequest) {
   }
 
   if (!forceRefresh) {
+    // The opt-in local store retains genuine partial data for normal GETs only.
+    if (restored && cacheAgeMs(restored) < TTL_MS && isCoverageDegraded(restored.snapshot)) {
+      return snapshotJson({ ...restored.snapshot, refreshError: degradationMessage(restored.snapshot) }, {
+        headers: { "Cache-Control": "no-store", "X-Cloudsea-Cache": "degraded-disk" },
+      });
+    }
+
     const degraded = degradedCache.get(key);
     if (degraded && Date.now() - degraded.at < DEGRADED_REUSE_MS) {
       const retryAfter = Math.ceil((DEGRADED_REUSE_MS - (Date.now() - degraded.at)) / 1000);
@@ -351,7 +382,9 @@ export async function GET(request: NextRequest) {
           inputs.data,
           inputs.errors,
         );
-        return { ...snapshot, providerValidationVersion: PROVIDER_VALIDATION_VERSION };
+        const tagged = { ...snapshot, providerValidationVersion: PROVIDER_VALIDATION_VERSION };
+        await writeCloudSeaSnapshot(tagged);
+        return tagged;
       } finally {
         clearTimeout(timeout);
       }
@@ -420,14 +453,14 @@ export async function GET(request: NextRequest) {
     }
     // Without a complete snapshot, the most recent partial one is still real
     // weather: show it as stale instead of an empty "数据不可用" page.
-    const degraded = degradedCache.get(key);
-    if (degraded && Date.now() - degraded.at <= STALE_TTL_MS) {
+    const degraded = usablePartial();
+    if (degraded) {
       return snapshotJson(
         {
           ...degraded.snapshot,
           stale: true,
           refreshError: `上游暂时不可用（${message}），沿用 ${Math.round(
-            (Date.now() - degraded.at) / 1000,
+            cacheAgeMs(degraded) / 1000,
           )} 秒前的部分真实数据`,
         },
         {
