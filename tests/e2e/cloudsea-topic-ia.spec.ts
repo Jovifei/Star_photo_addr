@@ -172,12 +172,20 @@ async function selectTaizijian(page: Page) {
   await page.getByRole("option", { name: "临安太子尖" }).click();
 }
 
+function cloudSeaExpiryFixture() {
+  const date = shanghaiDateKey();
+  // Keep the expiry interval within the same Shanghai date.
+  const clockTime = new Date(`${date}T12:00:00+08:00`);
+  const sourceTime = new Date(clockTime.getTime() - 60_000).toISOString();
+  const body = snapshot(date);
+  body.generatedAt = clockTime.toISOString();
+  for (const source of body.provenance.sourcesBySite["cs-taizijian"]) source.sourceFetchedAt = sourceTime;
+  return { clockTime, body, sourceTime };
+}
+
 test("CloudSea retained source expires on an idle page without a new request", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "使用受控时钟验证云海来源过期");
-  const clockTime = new Date();
-  const sourceTime = new Date(clockTime.getTime() - 60_000);
-  const body = snapshot(shanghaiDateKey());
-  for (const source of body.provenance.sourcesBySite["cs-taizijian"]) source.sourceFetchedAt = sourceTime.toISOString();
+  const { clockTime, body } = cloudSeaExpiryFixture();
   let requests = 0;
   await page.clock.install({ time: clockTime });
   await page.route("**/api/cloudsea/snapshot**", async (route) => {
@@ -253,9 +261,7 @@ test("CloudSea peek reports a failed refresh while retaining fresh selected evid
 
 test("CloudSea desktop discloses expiry without requesting or rewriting source times", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "桌面来源过期提示");
-  const clockTime = new Date();
-  const body = snapshot(shanghaiDateKey());
-  const sourceTime = body.provenance.sourcesBySite["cs-taizijian"][0].sourceFetchedAt;
+  const { clockTime, body, sourceTime } = cloudSeaExpiryFixture();
   let requests = 0;
   await page.clock.install({ time: clockTime });
   await page.route("**/api/cloudsea/snapshot**", async (route) => {
@@ -915,7 +921,9 @@ test("CloudSea total surface failure is unavailable rather than pressure partial
   await expect(page.locator(".mobile-data-sheet-copy strong")).toHaveText("数据不可用 · 请重试");
   await expect(page.locator(".mobile-data-sheet-copy strong")).not.toContainText("压力");
   await expect(page.getByTestId("mobile-data-sheet").getByRole("status")).toHaveText("数据读取异常 · 展开查看");
-  await expect(page.locator(".cloudsea-map-pane")).toBeVisible();
+  const map = page.locator(".cloudsea-map-pane");
+  await expect(map.locator(".leaflet-container")).toHaveAttribute("data-map-center", /.+/);
+  await expect(map.getByRole("img", { name: "云海条件指数点位插值色面" })).toHaveCount(0);
 });
 
 test("CloudSea distinguishes the mean and peak in the ranking, detail and map popup", async ({ page }, info) => {
@@ -940,7 +948,7 @@ test("CloudSea distinguishes the mean and peak in the ranking, detail and map po
 test("CloudSea keeps partial evidence available without ranking its peak as a window mean", async ({ page }, info) => {
   const date = shanghaiDateKey();
   const partial = snapshot(date, { score: null, peakTime: "05:00", peakScore: 98, pressureStatus: "partial",
-    coverage: { expectedHours: 4, surfaceValidHours: 1, scoreableHours: 1, pressureHours: 1 } });
+    coverage: { expectedHours: 4, surfaceValidHours: 4, scoreableHours: 1, pressureHours: 1 } });
   const other = cloudWindow(date, { score: 31 });
   await mockSnapshot(page, { ...partial, sites: { ...partial.sites, "cs-fuzhishan": { morning: other, evening: other } } });
   await page.goto(info.project.name === "desktop" ? selectedTaizijianHref : "/cloudsea");
@@ -954,8 +962,10 @@ test("CloudSea keeps partial evidence available without ranking its peak as a wi
   }
   const detail = page.locator(".cloudsea-site-detail");
   await expect(detail).toContainText("窗口覆盖不足");
-  await expect(detail).toContainText("可评分 1/4 时");
-  await expect(detail.locator(".cs-hero-score-number")).toHaveText("—");
+  await expect(detail).toContainText("天气 4/4 时 · 可评分 1/4 时");
+  const windowScore = detail.locator(".cs-hero-score-number");
+  await expect(windowScore).toBeVisible();
+  await expect(windowScore).toHaveText("—");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath(`partial-${info.project.name}-fixture.png`) });
 });

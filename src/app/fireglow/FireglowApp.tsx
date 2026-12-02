@@ -15,12 +15,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sunrise, Sunset, Flame, RefreshCw } from "lucide-react";
 import { createMapViewFocus } from "@/lib/mapViewFocus";
 import ProductHeader from "@/components/ProductHeader";
-import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
+import type { ObservingSite } from "@/lib/types";
 import type { FireGlowProbabilityLevel, FireGlowSnapshot, FireGlowWindowScore } from "@/lib/fireglow";
-import { fireGlowBandLabel, FIRE_GLOW_INDEX_BANDS } from "@/lib/fireglow";
 import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality } from "@/lib/fireglowQuality";
 import { countFireGlowDataSites, fireGlowWindowLabel, fireGlowWindowStatus, hasFireGlowWindowData } from "@/lib/fireglowWindowStatus";
-import { buildProbabilityOverlay } from "@/lib/fireglowOverlay";
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import { formatCalendarDate, formatCompactCalendarDate } from "@/lib/nighttime";
@@ -47,29 +45,6 @@ const LEVEL_COLORS: Record<FireGlowProbabilityLevel, string> = {
   p100: "#a84814",
 };
 const UNKNOWN_MARKER_COLOR = "#6f7880";
-const LEVEL_LABELS = FIRE_GLOW_INDEX_BANDS.map(({ level, minimum, maximum }) => ({ level, range: `${minimum}–${maximum}` }));
-
-const UNKNOWN_WINDOW: FireGlowWindowScore = {
-  score: null,
-  band: "unknown",
-  bandLabel: fireGlowBandLabel("unknown"),
-  probabilityLabel: null,
-  probabilityLevel: null,
-  vividness: null,
-  momentLabel: null,
-  peakTime: null,
-  deckCloud: null,
-  lowCloud: null,
-  midCloud: null,
-  highCloud: null,
-  visibilityKm: null,
-  sunAltitude: null,
-  goldenTime: null,
-  blueTime: null,
-  astroTime: null,
-  reason: "暂无数据",
-};
-
 function todayKey(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Shanghai",
@@ -126,10 +101,26 @@ export interface RankedSite {
   }>;
 }
 
-export default function FireglowApp({ initialSearch, initialDate }: { initialSearch: string; initialDate: string }) {
+export default function FireglowApp({ initialSearch, initialDate, initialDirectory, levelLabels, unknownBandLabel }: {
+  initialSearch: string;
+  initialDate: string;
+  initialDirectory: ObservingSite[];
+  levelLabels: Array<{ level: FireGlowProbabilityLevel; range: string }>;
+  unknownBandLabel: string;
+}) {
+  const [directory, setDirectory] = useState<ObservingSite[] | null>(null);
+  const [directoryError, setDirectoryError] = useState(false);
+  const [directoryAttempt, setDirectoryAttempt] = useState(0);
+  const catalogue = directory ?? initialDirectory;
+  const unknownWindow = useMemo<FireGlowWindowScore>(() => ({
+    score: null, band: "unknown", bandLabel: unknownBandLabel, probabilityLabel: null,
+    probabilityLevel: null, vividness: null, momentLabel: null, peakTime: null,
+    deckCloud: null, lowCloud: null, midCloud: null, highCloud: null, visibilityKm: null,
+    sunAltitude: null, goldenTime: null, blueTime: null, astroTime: null, reason: "暂无数据",
+  }), [unknownBandLabel]);
   const [basemapReady, setBasemapReady] = useState(false);
   const [baseDate, setBaseDate] = useState(initialDate);
-  const topicContext = useTopicContext(OBSERVING_SITES, "observing", baseDate, initialSearch);
+  const topicContext = useTopicContext(catalogue, "observing", baseDate, initialSearch);
   const model = topicContext.incoming.model ?? DEFAULT_FORECAST_MODEL;
   const [rangeMode, setRangeMode] = useState<RangeMode>(topicContext.initialRange);
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "evening");
@@ -151,6 +142,14 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
   const [qualityNow, setQualityNow] = useState<number | null>(null);
   const loadTokenRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void import("@/lib/observingSitePresentation").then(({ OBSERVING_SITES }) => {
+      if (active) { setDirectory(OBSERVING_SITES); setDirectoryError(false); }
+    }).catch(() => { if (active) setDirectoryError(true); });
+    return () => { active = false; };
+  }, [directoryAttempt]);
 
   useEffect(() => {
     const updateDate = () => setBaseDate(todayKey());
@@ -279,15 +278,15 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
   }, [activeDates, snapshots]);
 
   const ranked = useMemo<RankedSite[]>(() => {
-    if (!activeDates.some((date) => snapshots[date])) return [];
-    return OBSERVING_SITES.map((site) => {
+    if (!directory || !activeDates.some((date) => snapshots[date])) return [];
+    return directory.map((site) => {
       const windows = activeDates.map(
-        (date) => snapshots[date]?.sites[site.id]?.[phase] ?? UNKNOWN_WINDOW,
+        (date) => snapshots[date]?.sites[site.id]?.[phase] ?? unknownWindow,
       );
       const scored = windows.filter((window) => fireGlowWindowStatus(window) === "scored");
       const best = scored.length
         ? scored.reduce((top, window) => ((window.score ?? 0) > (top.score ?? 0) ? window : top))
-        : windows.find(hasFireGlowWindowData) ?? windows[0] ?? UNKNOWN_WINDOW;
+        : windows.find(hasFireGlowWindowData) ?? windows[0] ?? unknownWindow;
       return {
         id: site.id,
         name: site.name,
@@ -308,14 +307,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
           : undefined,
       };
     }).sort((left, right) => (right.window.score ?? -1) - (left.window.score ?? -1));
-  }, [activeDates, phase, rangeMode, snapshots]);
-
-  const overlay = useMemo(() => {
-    if (!ranked.length) return null;
-    return buildProbabilityOverlay(
-      ranked.map((site) => ({ latitude: site.latitude, longitude: site.longitude, score: site.window.score })),
-    );
-  }, [ranked]);
+  }, [activeDates, directory, phase, rangeMode, snapshots, unknownWindow]);
 
   const filteredRanked = useMemo(
     () => filterByScoreThreshold(ranked, scoreThreshold, (site) => site.window.score),
@@ -323,8 +315,8 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
   );
   const selectedSite = ranked.find((site) => site.id === selectedId) ?? null;
   const nearby = useMemo(
-    () => pickedPoint ? nearbyDirectorySites(pickedPoint, OBSERVING_SITES) : [],
-    [pickedPoint],
+    () => pickedPoint ? nearbyDirectorySites(pickedPoint, directory ?? []) : [],
+    [directory, pickedPoint],
   );
   const selectedDateKey = useMemo(() => {
     if (!selectedSite) return activeDates[0] ?? baseDate;
@@ -332,7 +324,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
       (date) => snapshots[date]?.sites[selectedSite.id]?.[phase] === selectedSite.window,
     ) ?? activeDates[0] ?? baseDate;
   }, [activeDates, baseDate, phase, selectedSite, snapshots]);
-  const visibleStatus = requestKey === activeDates.join("|") ? status : "loading";
+  const visibleStatus = !directory && !directoryError ? "loading" : requestKey === activeDates.join("|") ? status : "loading";
   const visibleError = requestKey === activeDates.join("|") ? error : "";
   const now = qualityNow ?? 0;
   const activeSnapshotsHaveUsableData = activeDates.some((date) => {
@@ -369,11 +361,13 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
   );
   const hasActiveSnapshot = activeDates.some((date) => Boolean(snapshots[date]));
   const phaseUnavailableNotice =
-    visibleStatus !== "loading" && hasActiveSnapshot && !hasUsablePhaseData
+    !directoryError && visibleStatus !== "loading" && hasActiveSnapshot && !hasUsablePhaseData
       ? `当前${phase === "evening" ? "晚霞" : "朝霞"}时段暂无有效评分；请切换晨昏时段或刷新数据。`
       : "";
   const mobileConclusion =
-    visibleStatus === "loading"
+    directoryError
+      ? "点位目录加载失败"
+      : visibleStatus === "loading"
       ? "正在读取所选日期的火烧云数据…"
       : visibleStatus === "error" && !hasUsableData
         ? "数据不可用 · 请刷新重试"
@@ -392,7 +386,9 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
                 ? "查看附近目录点位"
                 : dataQualityNotice ? "部分数据已降级" : "点地图查看点位";
   const mobileRankingEmptyMessage =
-    visibleStatus === "loading"
+    directoryError
+      ? "点位目录加载失败，请重试加载目录"
+      : visibleStatus === "loading"
       ? "正在读取所选日期的数据…"
       : visibleStatus === "error" && !hasUsableData
         ? "暂无有效火烧云数据，请刷新重试"
@@ -402,11 +398,11 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
             ? `暂无达到 ≥${scoreThreshold} 分的地点；未评分原因可在地图点位中查看`
             : visibleError || "当前无可显示的点位评分";
 
-  usePublishTopicContext("/fireglow", OBSERVING_SITES, "observing", selectedId, pickedPoint, selectedDateKey, phase, topicContext.incoming, topicContext.preservedDate, model);
+  usePublishTopicContext("/fireglow", catalogue, "observing", selectedId, pickedPoint, selectedDateKey, phase, topicContext.incoming, topicContext.preservedDate, model);
 
   return (
     <div className="fireglow-root app-shell">
-      <TopicMapSearch sites={OBSERVING_SITES}
+      <TopicMapSearch sites={directory ?? initialDirectory} directoryLoading={!directory && !directoryError}
         onSite={(site) => {
           const forecast = ranked.find((entry) => entry.id === site.id);
           if (forecast) focusSite(forecast);
@@ -454,6 +450,14 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
           </button>
         </div>
       </ProductHeader>
+      {directoryError ? (
+        <div className="fireglow-model-note" role="status">
+          目录加载失败，暂无法搜索全部点位。
+          <button type="button" onClick={() => { setDirectoryError(false); setDirectoryAttempt((attempt) => attempt + 1); }}>
+            重试加载目录
+          </button>
+        </div>
+      ) : null}
       {topicContext.transfer?.status === "conflict" && !selectedId && pickedPoint?.latitude === topicContext.incoming.identity?.latitude && pickedPoint?.longitude === topicContext.incoming.identity?.longitude ? <p role="status" className="location-transfer-notice" data-testid="location-transfer-conflict">所选地点与本入口目录坐标冲突（相距约 {topicContext.transfer.distanceKm?.toFixed(1) ?? "未知"} km），保留原坐标，未自动合并或套用目录评分。</p> : null}
       {topicContext.dateNotice ? <p role="status" className="location-transfer-notice">{topicContext.dateNotice}</p> : null}
 
@@ -475,7 +479,6 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
             ranked={ranked}
             selectedId={selectedId}
             pickedPoint={pickedPoint}
-            overlay={overlay}
             onMapReady={mapFocus.setMap}
             onBasemapReady={() => setBasemapReady(true)}
             levelColors={LEVEL_COLORS}
@@ -494,7 +497,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
         <aside className="fireglow-panel" aria-label="火烧云条件指数排行">
           <div className="fireglow-panel-head">
             <strong>{phase === "evening" ? "晚霞条件排行" : "朝霞条件排行"}{rangeMode === 3 ? " · 三日最佳" : ` · ${dateLabel(activeDates[0])}`}</strong>
-            <span>{dataQualityNotice || (phaseUnavailableNotice ? "数据不足" : visibleStatus === "error" && !hasUsableData ? "数据不可用" : visibleStatus === "loading" ? "正在更新" : `符合 ≥${scoreThreshold}分 ${filteredRanked.length} 个点位`)}</span>
+            <span>{directoryError ? "点位目录不可用" : dataQualityNotice || (phaseUnavailableNotice ? "数据不足" : visibleStatus === "error" && !hasUsableData ? "数据不可用" : visibleStatus === "loading" ? "正在更新" : `符合 ≥${scoreThreshold}分 ${filteredRanked.length} 个点位`)}</span>
           </div>
           <ScoreThresholdControl
             value={scoreThreshold}
@@ -506,7 +509,9 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
           {visibleError && <p className="fireglow-error" role="status">{visibleError}</p>}
           {phaseUnavailableNotice && <p className="fireglow-error fireglow-phase-unavailable" role="status">{phaseUnavailableNotice}</p>}
           <ol className="fireglow-list">
-            {visibleStatus === "error" && !hasUsableData ? (
+            {directoryError ? (
+              <li className="fireglow-empty fireglow-empty--error">点位目录加载失败，请重试加载目录</li>
+            ) : visibleStatus === "error" && !hasUsableData ? (
               <li className="fireglow-empty fireglow-empty--error">暂无有效火烧云数据，请刷新重试</li>
             ) : phaseUnavailableNotice ? (
               <li className="fireglow-empty fireglow-empty--error">{phaseUnavailableNotice}</li>
@@ -560,7 +565,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
             <summary>指数口径与色阶</summary>
             <div className="fireglow-legend" aria-label="火烧云条件指数等级色阶">
               <span>火烧云条件指数</span>
-              {LEVEL_LABELS.map((entry) => (
+              {levelLabels.map((entry) => (
                 <span key={entry.level}>
                   <i style={{ background: LEVEL_COLORS[entry.level] }} />
                   {entry.range}
@@ -611,7 +616,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
           {level === "full" ? <details className="mobile-sheet-explainer">
             <summary>数据口径与地图色阶</summary>
             <p>条件指数由云层结构、能见度与太阳高度启发式映射；地图色面为目录点位指数的 IDW 插值，不是卫星或雷达像素，也不是实拍校准概率。</p>
-            <p>{LEVEL_LABELS.map((entry) => entry.range).join(" · ")} · 未评分：数据不足 / 降水排除 / 无晨昏窗口</p>
+            <p>{levelLabels.map((entry) => entry.range).join(" · ")} · 未评分：数据不足 / 降水排除 / 无晨昏窗口</p>
           </details> : null}
           {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="火烧云点位排行">
             <h3>{phase === "evening" ? "晚霞" : "朝霞"}点位 · {rangeMode === 3 ? `三日最佳 ${dateLabel(activeDates[0])}—${dateLabel(activeDates[2])}` : dateLabel(activeDates[0])}</h3>

@@ -285,3 +285,24 @@ test.describe("mobile product header", () => {
     ).toBeVisible();
   });
 });
+
+test("first paint does not prefetch other workspaces before a user navigates", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "cold navigation is measured on mobile");
+  const backgroundRoutes: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (["/sites", "/fireglow", "/cloudsea"].includes(url.pathname) && url.searchParams.has("_rsc")) {
+      backgroundRoutes.push(url.pathname);
+    }
+  });
+  await page.goto("/?lat=30.175599&lng=118.899697&name=太子尖&model=gfs");
+  const nav = page.getByRole("navigation", { name: "页面导航" });
+  await expect(nav.getByRole("link", { name: /今夜观测/ })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".map-canvas.leaflet-container")).toBeVisible();
+  await expect(page.getByTestId("mobile-data-sheet")).toHaveAttribute("aria-label", "太子尖数据面板");
+  expect(backgroundRoutes).toEqual([]);
+
+  await nav.getByRole("link", { name: /火烧云/ }).click();
+  await expect(page).toHaveURL(/\/fireglow\?/);
+  await expect(page.locator(".fireglow-root")).toBeVisible();
+});

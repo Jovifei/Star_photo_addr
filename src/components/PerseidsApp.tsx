@@ -2,8 +2,6 @@
 
 import { useCallback, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { useCandidateForecasts } from "@/hooks/useCandidateForecasts";
-import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import type { Map as LeafletMap } from "leaflet";
 import TopBar from "@/components/TopBar";
 import MapStage from "@/components/MapStage";
@@ -33,11 +31,9 @@ export default function PerseidsApp({ initialSearch }: { initialSearch: string }
   const [locationRestored, setLocationRestored] = useState(Boolean(state.selectedLocation));
   if (!locationRestored && state.selectedLocation) setLocationRestored(true);
   const restoringLocationName = !locationRestored && !state.selectedLocation ? initialIdentity?.name : null;
-  const mobile = useMobilePanelViewport();
-  // Mobile loading must not depend on a hidden desktop sidebar mounting first.
-  useCandidateForecasts(mobile ? state.candidates : []);
   const mapRef = useRef<LeafletMap | null>(null);
   const [ready, setReady] = useState(false);
+  const markMapReady = useCallback(() => setReady(true), []);
   const selectedLocationId = state.selectedLocation?.id ?? null;
   const [tabState, setTabState] = useState<{
     locationId: string | null;
@@ -98,7 +94,7 @@ export default function PerseidsApp({ initialSearch }: { initialSearch: string }
             initialSearch={initialSearch}
             mapRef={mapRef}
             ready={ready}
-            onReady={() => setReady(true)}
+            onReady={markMapReady}
             viewportRecommendations={viewportRecommendations}
             onRecommendationsChange={setViewportRecommendations}
             summaryPane={evidence}

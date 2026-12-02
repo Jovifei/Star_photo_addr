@@ -95,6 +95,7 @@ snapshot.elevationBackfill = {
 };
 
 await writeFile(DATA_FILE, `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
+await import("./build-catalog-elevation-index.mjs");
 console.log(`filled=${missing.length - failures.length} stillUnknown=${stillMissing.length + failures.length}`);
 if (failures.length) {
   console.error(`failed ids: ${failures.join(", ")}`);

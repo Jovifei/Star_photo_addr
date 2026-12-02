@@ -197,6 +197,25 @@ test("selected model survives both topic requests and the home return link", asy
   await expect(page.getByRole("link", { name: /^今夜观测/ })).toHaveAttribute("href", /model=gfs/);
 });
 
+test("browser Back retains the observation layer changed before entering a topic", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop shows the map layer controls directly");
+  await page.goto("/?lat=30.1755988&lng=118.899697&name=临安太子尖&model=gfs");
+  const satellite = page.locator('button[data-layer="satellite-cloud"]');
+  const topic = page.getByRole("link", { name: /^火烧云/ });
+  await expect(topic).toHaveAttribute("href", /model=gfs/);
+  await satellite.click();
+  await expect(satellite).toHaveAttribute("aria-pressed", "true");
+  expect(new URL(page.url()).searchParams.has("overlay")).toBe(false);
+
+  await topic.click();
+  await expect(page).toHaveURL(/\/fireglow\?/);
+  await expect(page.getByRole("link", { name: /^今夜观测/ })).toHaveAttribute("href", /overlay=satellite-cloud/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/\?lat=/);
+  await expect(satellite).toHaveAttribute("aria-pressed", "true");
+  await expect(topic).toHaveAttribute("href", /model=gfs/);
+});
+
 test("cloudsea stops retries and later dates on provider cooldown", async ({ page }, testInfo) => {
   let calls = 0;
   await page.route("**/api/cloudsea/snapshot**", route => {

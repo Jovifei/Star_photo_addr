@@ -30,6 +30,8 @@ vi.mock("@/components/BasemapPreviewHandoff", () => ({ default: () => null }));
 vi.mock("@/components/BlankMapPicker", () => ({ default: () => null }));
 vi.mock("@/components/ChineseLabelLayer", () => ({ default: () => null }));
 vi.mock("@/components/BoundaryLayers", () => ({ default: () => null }));
+vi.mock("@/lib/fireglowOverlay", () => ({ buildProbabilityOverlay: () => null }));
+
 import FireglowMap from "@/app/fireglow/FireglowMap";
 
 afterEach(cleanup);
@@ -40,7 +42,7 @@ it("keeps equivalent marker references while updating live marker data and inter
   const oldSelect = vi.fn();
   const newSelect = vi.fn();
   const props = {
-    ranked: [first], selectedId: null, pickedPoint: null, overlay: null,
+    ranked: [first], selectedId: null, pickedPoint: null,
     initialView: { latitude: 32, longitude: 110, zoom: 6 },
     onMapReady: vi.fn(), levelColors: { p20: "gray", p40: "green", p60: "orange", p80: "red", p88: "darkred", p95: "maroon", p100: "black" } satisfies Record<FireGlowProbabilityLevel,string>,
     unknownMarkerColor: "gray", onSelect: oldSelect, onPick: vi.fn(), onBasemapReady: vi.fn(),

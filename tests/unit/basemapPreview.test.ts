@@ -32,6 +32,6 @@ it("renders only one real basemap tile, its attribution and explicit initializat
   expect(html).toContain("OpenStreetMap contributors");
   expect(html).toContain("天气另行加载");
   expect(html).toContain('rel="preload" as="image" href="https://tile.openstreetmap.org/4/12/6.png"');
-  expect(html).toContain('rel="preconnect" href="https://tile.openstreetmap.org/4/12/6.png"');
+  expect(html).toContain('rel="preconnect" href="https://tile.openstreetmap.org"');
   expect(renderToStaticMarkup(createElement(BasemapPreview, { ...props, ready: true }))).toBe("");
 });

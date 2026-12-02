@@ -6,6 +6,7 @@ import { useMemo, useCallback } from "react";
 import { Sparkles, Trash2, RotateCcw, Cloud, CloudRain, Wind, Clock } from "lucide-react";
 import { cachedForecast, useStore } from "@/lib/store";
 import { useCandidateForecasts } from "@/hooks/useCandidateForecasts";
+import { useClientReady } from "@/hooks/useClientReady";
 import { projectCandidateNight, type NightMetricSummary } from "@/lib/candidateNightEvidence";
 import { statusMeta } from "@/lib/scoring";
 import { formatCalendarDate, formatNightLabel } from "@/lib/nighttime";
@@ -16,7 +17,7 @@ import type { CityCandidateStatus } from "@/data/cities";
 interface CandidateNightData {
   nightKey: string; score: number | null; statusTone: string; statusLabel: string;
   reason: string; windowLabel: string; windowLength: number;
-  cloud: NightMetricSummary; precipitation: NightMetricSummary; wind: NightMetricSummary; loading: boolean;
+  cloud: NightMetricSummary; precipitation: NightMetricSummary; wind: NightMetricSummary;
   sourceFetchedAt: string | null; model: string | null; scoreTime: string | null; aggregation: string | null;
   blockedFields: Array<{ label: string; missingHours: number; totalHours: number }>;
 }
@@ -45,9 +46,10 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
   onPick: (candidate: CityCandidate) => void; onRemove?: (id: string) => void; onTrack?: (candidate: CityCandidate) => void;
 }) {
   const { state, selectNight, selectCatalogNight, setCandidates } = useStore();
+  const ready = useClientReady();
   const changeCatalogNight = selectCatalogNight ?? selectNight;
   const candidates = propCandidates ?? state.candidates;
-  useCandidateForecasts(candidates);
+  const requestError = useCandidateForecasts(candidates);
   const catalogNightKeys = state.catalogNightKeys ?? state.nightKeys;
   const nightKeys = useMemo(() => catalogNightKeys.slice(0, 7), [catalogNightKeys]);
   const selectedNight = state.catalogSelectedNight ?? state.selectedNight ?? nightKeys[0] ?? "";
@@ -62,12 +64,13 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
     nightKeys.forEach((nightKey, index) => {
       const evidence = projectCandidateNight(forecast, location, nightKey, index, state.candidateForecastModel);
       const result = evidence.evaluation;
+      const reason = forecast ? evidence.reason : requestError ?? "候选天气加载中";
       nights.set(nightKey, {
         nightKey, score: result?.score ?? null, statusTone: result ? statusMeta(result.status).tone : "muted",
-        statusLabel: evidence.statusLabel, reason: evidence.reason,
-        windowLabel: result?.windowLabel ?? evidence.reason, windowLength: result?.window.length ?? 0,
+        statusLabel: forecast ? evidence.statusLabel : requestError ? "请求失败" : "加载中", reason,
+        windowLabel: result?.windowLabel ?? reason, windowLength: result?.window.length ?? 0,
         cloud: evidence.metrics.cloudCover, precipitation: evidence.metrics.precipitationProbability,
-        wind: evidence.metrics.windSpeed, loading: false,
+        wind: evidence.metrics.windSpeed,
         sourceFetchedAt: evidence.sourceFetchedAt, model: evidence.model,
         scoreTime: result?.scoreTime ?? null, aggregation: result?.aggregation ?? null,
         blockedFields: evidence.blockedFields,
@@ -75,9 +78,9 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
     });
     const currentNight = nights.get(selectedNight) ?? { nightKey: selectedNight, score: null, statusTone: "muted", statusLabel: "数据不足", reason: "暂无天气数据", windowLabel: "暂无数据", windowLength: 0,
       cloud: { value: null, validHours: 0, totalHours: 0 }, precipitation: { value: null, validHours: 0, totalHours: 0 }, wind: { value: null, validHours: 0, totalHours: 0 },
-      loading: false, sourceFetchedAt: null, model: null, scoreTime: null, aggregation: null, blockedFields: [] };
+      sourceFetchedAt: null, model: null, scoreTime: null, aggregation: null, blockedFields: [] };
     return { candidate, nights, currentNight };
-  }), [candidates, nightKeys, selectedNight, state.forecastCache, state.selectedLocation, state.forecast, state.candidateForecastModel]);
+  }), [candidates, nightKeys, requestError, selectedNight, state.forecastCache, state.selectedLocation, state.forecast, state.candidateForecastModel]);
   const sortedCandidates = useMemo(() => [...evaluatedCandidates].sort((a, b) => {
     const left = a.currentNight.score, right = b.currentNight.score;
     if (left === null && right === null) return a.candidate.name.localeCompare(b.candidate.name, "zh-CN");
@@ -100,7 +103,7 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
       <div className="candidate-date-tabs" role="tablist" aria-label="7天日期切换">
         {nightKeys.map((key, index) => {
           const { title, sub } = getDateTabLabel(key, index);
-          return <button key={key} type="button" role="tab" aria-selected={key === selectedNight} className={`candidate-date-tab ${key === selectedNight ? "candidate-date-tab--active" : ""}`} onClick={() => changeCatalogNight(key)} title={`${formatNightLabel(key, true)}；点击按该夜评分重排候选地点`}><span className="candidate-date-tab-title">{title}</span><span className="candidate-date-tab-sub">{sub}</span></button>;
+          return <button key={key} type="button" role="tab" disabled={!ready} aria-selected={key === selectedNight} className={`candidate-date-tab ${key === selectedNight ? "candidate-date-tab--active" : ""}`} onClick={() => changeCatalogNight(key)} title={`${formatNightLabel(key, true)}；点击按该夜评分重排候选地点`}><span className="candidate-date-tab-title">{title}</span><span className="candidate-date-tab-sub">{sub}</span></button>;
         })}
       </div>
       <div className="candidate-cards-container">
@@ -128,7 +131,7 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
               <div className="candidate-metric-item" title={`夜间平均总云量；${currentNight.cloud.validHours}/${currentNight.cloud.totalHours} 时次有效`}><Cloud size={12} className="metric-icon" /><span>云量 {formatMetric(currentNight.cloud, "%")}</span></div>
               <div className="candidate-metric-item" title={`夜间最高降水概率；${currentNight.precipitation.validHours}/${currentNight.precipitation.totalHours} 时次有效，缺失不填零`}><CloudRain size={12} className="metric-icon" /><span>降水 {formatMetric(currentNight.precipitation, "%")}</span></div>
               <div className="candidate-metric-item" title={`夜间最大风速；${currentNight.wind.validHours}/${currentNight.wind.totalHours} 时次有效`}><Wind size={12} className="metric-icon" /><span>风速 {formatMetric(currentNight.wind, "m/s", 1)}</span></div>
-              <div className="candidate-metric-item" title={currentNight.windowLabel}><Clock size={12} className="metric-icon" /><span>窗口 {currentNight.windowLength > 0 ? `${currentNight.windowLength} 个小时采样` : "无"}</span></div>
+              <div className="candidate-metric-item" title={currentNight.windowLabel}><Clock size={12} className="metric-icon" /><span>窗口 {currentNight.windowLength > 0 ? `${currentNight.windowLength} 个小时采样` : currentNight.model === null ? "—" : "无"}</span></div>
             </div>
             <p className="candidate-provenance" data-testid="candidate-provenance">数据身份：{modelLabel(currentNight.model)} · 原始抓取：{currentNight.sourceFetchedAt ?? "未提供"} · 评分：{currentNight.aggregation ?? "暂缓"}{currentNight.scoreTime ? `（${currentNight.scoreTime}）` : ""}（{currentNight.score ?? "—"}） · {currentNight.reason}</p>
             <div className="candidate-7day-capsules">{nightKeys.map((key, dayIdx) => {

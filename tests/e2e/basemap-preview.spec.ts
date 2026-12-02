@@ -28,7 +28,8 @@ test.describe("server-rendered basemap preview", () => {
     test(`${path} exposes the center tile, attribution and loading explanation without JavaScript`, async ({ page }, info) => {
       test.skip(info.project.name !== "desktop", "服务端初始底图在桌面验证");
       await page.route(tiles, (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
-      await page.goto(path);
+      const response = await page.goto(path);
+      expect(response?.headers().link).toContain("<https://tile.openstreetmap.org>; rel=preconnect");
       const preview = page.getByTestId("basemap-preview");
       await expect(preview).toBeVisible();
       await expect(preview.getByRole("img", { name: "初始地图中心的底图预览" })).toHaveAttribute("src", `https://tile.openstreetmap.org${centerTile}`);
@@ -48,6 +49,27 @@ async function holdTiles(page: Page, status: number) {
   });
   return release;
 }
+
+test("map setup keeps its position when the preview tile cannot load", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "移动端地图加载提示位移回归");
+  const release = await holdTiles(page, 503);
+  try {
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    const preview = page.getByTestId("basemap-preview");
+    const setup = page.locator(".map-setup");
+    const position = () => setup.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { top: style.top, bottom: style.bottom, height: node.getBoundingClientRect().height };
+    });
+    await expect(preview).toBeAttached();
+    const initial = await position();
+    release();
+    await expect(preview).toHaveCount(0);
+    expect(await position()).toEqual(initial);
+  } finally {
+    release();
+  }
+});
 
 // Project the catalog coordinates independently; SVG DOM order is not a site identity.
 function locateSite(container: Element, target: { latitude: number; longitude: number; minimumWidth: number }) {
@@ -82,7 +104,10 @@ async function siteMarker(page: Page, target: { latitude: number; longitude: num
 test("pending basemap stays below the real weather overlay and an interactive site marker", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "桌面图层叠放验证");
   const release = await holdTiles(page, 200);
+  let releaseSnapshot!: () => void;
+  const snapshotGate = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
   await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    await snapshotGate;
     const url = new URL(route.request().url());
     const date = url.searchParams.get("date");
     const window = {
@@ -107,6 +132,9 @@ test("pending basemap stays below the real weather overlay and an interactive si
     await expect(preview).toBeVisible();
     const map = page.locator(".leaflet-container").first();
     const overlay = map.getByRole("img", { name: "云海条件指数点位插值色面" });
+    await expect(map).toHaveAttribute("data-map-center", /.+/);
+    await expect(overlay).toHaveCount(0);
+    releaseSnapshot();
     await expect(overlay).toBeVisible();
     const { marker, index } = await siteMarker(page, { latitude: 30.1755988, longitude: 118.899697, minimumWidth: 13 });
     await expect(marker).toBeVisible();
@@ -144,7 +172,7 @@ test("pending basemap stays below the real weather overlay and an interactive si
     await expect(preview).toBeVisible();
     await page.mouse.click(geometry.markerHit!.x, geometry.markerHit!.y);
     await expect(page.locator(".cloudsea-popup")).toContainText("临安太子尖");
-  } finally { release(); }
+  } finally { releaseSnapshot(); release(); }
 });
 
 for (const topic of [
@@ -178,8 +206,11 @@ for (const topic of [
       } });
     });
     await page.goto(`${topic.path}?model=${topic.model}`);
-    const { marker } = await siteMarker(page, topic);
+    const { map, marker } = await siteMarker(page, topic);
     await expect(marker).toBeVisible();
+    if (topic.path === "/fireglow") {
+      await expect(map.getByRole("img", { name: "火烧云条件指数分布色块" })).toBeVisible();
+    }
     const touchPoint = await marker.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       const cx = rect.x + rect.width / 2, cy = rect.y + rect.height / 2;

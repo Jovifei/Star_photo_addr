@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { listenLoopback } from "../support/listenLoopback.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "star-worker-receipts-"));
 const activeChildren = new Set<ReturnType<typeof spawn>>();
@@ -59,9 +60,7 @@ async function exerciseWorker(directory: string, behavior: "ok" | "limited" | "r
       provenance: { version: 1, sourcesBySite: badBestMatch && behavior === "missing" ? {} : { [id]: [{ provider: "Open-Meteo", dataset: "surface", model: responseModel, sourceFetchedAt: badBestMatch && behavior === "expired" ? new Date(Date.now() - 31 * 60_000).toISOString() : sourceFetchedAt, providerRunAt: null }] } },
     }));
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("No local test port");
+  const port = await listenLoopback(server);
   const receiptDir = join(directory, "worker-receipts");
   const readEntries = () => {
     try {
@@ -81,7 +80,7 @@ async function exerciseWorker(directory: string, behavior: "ok" | "limited" | "r
     };`);
   const child = spawn(process.execPath, ["scripts/observing-snapshot-worker.mjs"], {
     cwd: process.cwd(),
-    env: { ...process.env, SNAPSHOT_BASE_URL: `http://127.0.0.1:${address.port}`, OBSERVING_SNAPSHOT_DIR: directory, SNAPSHOT_MODEL: workerModel, NEXT_PUBLIC_BUILD_REVISION: workerRevision,
+    env: { ...process.env, SNAPSHOT_BASE_URL: `http://127.0.0.1:${port}`, OBSERVING_SNAPSHOT_DIR: directory, SNAPSHOT_MODEL: workerModel, NEXT_PUBLIC_BUILD_REVISION: workerRevision,
       ...(injectedProduct ? { TEST_FAIL_PRODUCT: injectedProduct, TEST_TIMEOUT: injectedTimeout ? "1" : "", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require="${injection.replaceAll("\\", "/")}"` } : {}) },
     stdio: ["ignore", "pipe", "pipe"],
   });

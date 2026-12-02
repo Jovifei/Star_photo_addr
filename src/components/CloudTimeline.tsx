@@ -6,14 +6,13 @@ import { createContext, useContext, useCallback, useEffect, useMemo, useState } 
 import { ChevronDown, ChevronUp, Pause, Play } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { NIGHT_END, NIGHT_START } from "@/lib/constants";
-import { forecastTimeWindow, formatHourWithDate, formatNightLabel, nightRangeKeys } from "@/lib/nighttime";
+import { buildNightTimes, forecastTimeWindow, formatHourWithDate, formatNightLabel, nightRangeKeys } from "@/lib/nighttime";
 import { HOURS_PER_NIGHT } from "@/lib/nighttime";
 import { isInNight } from "@/lib/nighttime";
 import { aggregateForecastHour, getValuesAtTime } from "@/lib/cloudGrid";
 import { forecastSourceFetchedAt, missingNightInputs, scoreCoreWeather } from "@/lib/forecastIntegrity";
 import { presentHourlyDataValidity } from "@/lib/dataPresentation";
 import type { CloudGridData, HourWeather, SatelliteFrame } from "@/lib/types";
-import HourlyForecastMatrix, { buildNightTimes } from "@/components/HourlyForecastMatrix";
 import { useNightEvidence } from "@/hooks/useNightEvidence";
 
 const TimelineExpansion = createContext(false);
@@ -26,6 +25,9 @@ const CloudTimelineSurface = dynamic(() => import("./CloudTimelineSurface"), {
   ssr: false,
   // Reserve the initial rail geometry without exposing buttons before they work.
   loading: TimelineLoading,
+});
+const HourlyForecastMatrix = dynamic(() => import("./HourlyForecastMatrix"), {
+  loading: () => <div className="cloud-observation-note" role="status">正在加载小时预报…</div>,
 });
 
 const RANGE_OPTIONS: Array<{ value: 1 | 5 | 7; label: string }> = [
@@ -257,12 +259,13 @@ export default function CloudTimeline({ hidden = false, initiallySelected = fals
   const activeLabelNight = activeTimelineTime && !isInNight(activeTimelineTime, displayNight)
     ? nightKeyOfTime(activeTimelineTime)
     : displayNight;
-  const matrixTimes = useMemo(() => buildNightTimes(displayNight), [displayNight]);
+  const matrixTimes = useMemo(() => hidden ? [] : buildNightTimes(displayNight), [displayNight, hidden]);
   const matrixHours = useMemo(() => {
+    if (hidden) return [];
     if (forecastHours.some(hour => hour.epochSeconds != null)) return forecastHours.filter(hour => isInNight(hour.time, displayNight));
     return matrixTimes.map(time => resolveWallHour(forecastHours, time) ?? { time });
-  }, [displayNight, forecastHours, matrixTimes]);
-  const activeForecastHour = resolveWallHour(forecastHours, cloudState.activeForecastTime ?? "", cloudState.activeForecastEpoch);
+  }, [displayNight, forecastHours, hidden, matrixTimes]);
+  const activeForecastHour = hidden ? null : resolveWallHour(forecastHours, cloudState.activeForecastTime ?? "", cloudState.activeForecastEpoch);
   const selectedMatrixTime = matrixTimes.includes(cloudState.activeForecastTime ?? "")
     ? cloudState.activeForecastTime
     : null;
@@ -295,8 +298,8 @@ export default function CloudTimeline({ hidden = false, initiallySelected = fals
   const nightPending = nightLoading ? "计算中" : nightError ? "暂不可用" : "—";
 
   const trackSegments = useMemo(
-    () => buildTrackSegments(timelineItems, isSatelliteMode),
-    [isSatelliteMode, timelineItems],
+    () => hidden ? [] : buildTrackSegments(timelineItems, isSatelliteMode),
+    [hidden, isSatelliteMode, timelineItems],
   );
   const isTimeActive = useCallback((time: string, epochSeconds?: number) =>
     time === (isSatelliteMode ? cloudState.activeObservationTime : cloudState.activeForecastTime) && (isSatelliteMode || cloudState.activeForecastEpoch == null || epochSeconds === cloudState.activeForecastEpoch),

@@ -134,9 +134,12 @@ describe("shared forecast selection boundary", () => {
     const { container } = render(createElement(Harness, { night: "2026-10-03", sourceStart: "2026-10-03T00:00" }));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "展开逐小时预报" }));
-    const matrix = container.querySelector(".hourly-matrix")!;
-    const midnight = [...matrix.querySelectorAll<HTMLButtonElement>("thead button")].find(button => button.textContent?.startsWith("00:00"))!;
-    expect(midnight).not.toBeUndefined();
+    const midnight = await waitFor(() => {
+      const button = [...container.querySelectorAll<HTMLButtonElement>(".hourly-matrix thead button")]
+        .find(item => item.textContent?.startsWith("00:00"));
+      expect(button).toBeDefined();
+      return button!;
+    });
     fireEvent.click(midnight);
     await settle();
     expect(screen.getByTestId("selected-hour").textContent).toBe("2026-10-04T00:00");

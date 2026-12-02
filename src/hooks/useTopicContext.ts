@@ -1,13 +1,16 @@
 "use client";
 import type { CloudState } from "@/lib/types";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { buildProductHref, readProductLinkContext } from "@/lib/productRoutes";
 import { locationIdentity, resolveLocationTransfer, type IdentityPoint, type LocationSourceScope } from "@/lib/locationIdentity";
 
 /** URL selections preserve coordinates even outside the catalogue. */
 export function useTopicContext<T extends IdentityPoint>(catalogue: readonly T[], scope: LocationSourceScope, baseDate: string, initialSearch: string) {
   const [incoming] = useState(() => readProductLinkContext(new URLSearchParams(initialSearch)));
-  const transfer = incoming.identity ? resolveLocationTransfer(incoming.identity, catalogue, scope) : null;
+  const transfer = useMemo(
+    () => incoming.identity ? resolveLocationTransfer(incoming.identity, catalogue, scope) : null,
+    [catalogue, incoming.identity, scope],
+  );
   const [dateChosen, setDateChosen] = useState(false);
   const requestedDate = incoming.night ?? incoming.forecastTime?.slice(0, 10);
   const offset = requestedDate ? Math.round((Date.parse(requestedDate + "T12:00:00Z") - Date.parse(baseDate + "T12:00:00Z")) / 86400000) : 0;

@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -11,6 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { StoreContext } from "@/lib/storeContext";
 import {
   DEFAULT_CLOUD_STATE,
   DEFAULT_CANDIDATE_SEEDS,
@@ -405,11 +405,11 @@ function reducer(state: AppState, action: Action): AppState {
         },
       };
     case "SET_CLOUD_GRID":
-      return { ...state, cloudGrid: action.data };
+      return state.cloudGrid === action.data ? state : { ...state, cloudGrid: action.data };
     case "SET_CLOUD_GRID_LOADING":
-      return { ...state, cloudGridLoading: action.loading };
+      return state.cloudGridLoading === action.loading ? state : { ...state, cloudGridLoading: action.loading };
     case "SET_SATELLITE_FRAMES":
-      return { ...state, satelliteFrames: action.frames };
+      return !state.satelliteFrames.length && !action.frames.length ? state : { ...state, satelliteFrames: action.frames };
     case "CACHE_FORECAST": {
       const next = new Map(state.forecastCache);
       const model = action.forecast.metadata?.model;
@@ -420,11 +420,11 @@ function reducer(state: AppState, action: Action): AppState {
     case "CLEAR_FORECAST_CACHE":
       return { ...state, forecastCache: new Map() };
     case "SET_MAP_VIEW_MODE":
-      return { ...state, mapViewMode: action.mode };
+      return state.mapViewMode === action.mode ? state : { ...state, mapViewMode: action.mode };
     case "SET_MAP_WORKSPACE":
-      return { ...state, mapWorkspace: action.workspace };
+      return state.mapWorkspace === action.workspace ? state : { ...state, mapWorkspace: action.workspace };
     case "SET_FORECAST_THEME":
-      return { ...state, forecastTheme: action.theme };
+      return state.forecastTheme === action.theme ? state : { ...state, forecastTheme: action.theme };
     case "SET_RECOMMENDATION_THRESHOLD":
       return {
         ...state,
@@ -476,7 +476,7 @@ async function fetchForecastFor(
   return { ...forecast, locationId: location.id };
 }
 
-interface StoreContextValue {
+export interface StoreContextValue {
   state: AppState;
   selectLocation: (location: Location, model?: CloudState["model"], normalizeText?: boolean, restoring?: boolean) => Promise<void>;
   sampleAt: (
@@ -515,7 +515,6 @@ interface StoreContextValue {
   setRecommendationBands: (bands: RecommendationBand[]) => void;
 }
 
-const StoreContext = createContext<StoreContextValue | null>(null);
 
 /**
  * Minimum gap between two forecast requests for the SAME location. Manual
@@ -697,8 +696,6 @@ export function StoreProvider({
             }).catch(() => { /* Keep restored candidates when the dictionary cannot load. */ });
           }
         }
-      } else {
-        dispatch({ type: "SET_CANDIDATES", candidates: [...DEFAULT_CANDIDATE_SEEDS] });
       }
     } catch {
       // Ignore stale/corrupt local data.

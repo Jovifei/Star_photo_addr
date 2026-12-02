@@ -2,9 +2,7 @@
 
 import { useMemo, type CSSProperties } from "react";
 import type { HourEvaluation, HourWeather } from "@/lib/types";
-import { isInNight } from "@/lib/nighttime";
-import { NIGHT_END, NIGHT_START } from "@/lib/constants";
-import { formatHour, formatHourWithDate } from "@/lib/nighttime";
+import { buildNightTimes, formatHour, formatHourWithDate, isInNight } from "@/lib/nighttime";
 
 type MatrixHour = HourWeather &
   Partial<Pick<HourEvaluation, "moonAltitude" | "moonIllumination" | "score">>;
@@ -19,7 +17,6 @@ interface HourlyForecastMatrixProps {
   loading?: boolean;
   className?: string;
 }
-
 const ROWS = [
   { key: "weather", label: "天气", unit: "" },
   { key: "cloudCover", label: "总云量", unit: "%", tone: "cloud" },
@@ -34,16 +31,6 @@ const ROWS = [
   { key: "windDirection", label: "风向", unit: "°" },
   { key: "moon", label: "月亮高度/照明率", unit: "" },
 ] as const;
-
-function buildNightTimes(nightKey: string): string[] {
-  const [year, month, day] = nightKey.split("-").map(Number);
-  return Array.from({ length: 10 }, (_, index) => {
-    const hour = (NIGHT_START + index) % 24;
-    const offset = hour <= NIGHT_END ? 1 : 0;
-    const date = new Date(Date.UTC(year, month - 1, day + offset));
-    return `${date.toISOString().slice(0, 10)}T${String(hour).padStart(2, "0")}:00`;
-  });
-}
 
 function displayNumber(value: number | null | undefined, digits = 0): string {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—";
@@ -207,5 +194,3 @@ export default function HourlyForecastMatrix({
     </section>
   );
 }
-
-export { buildNightTimes };

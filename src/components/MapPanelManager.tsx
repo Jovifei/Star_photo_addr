@@ -1,5 +1,7 @@
 "use client";
 
+import "./map-panel-manager.css";
+
 import "./deferred-panels.css";
 
 import { Move, RotateCcw, Settings2, Type } from "lucide-react";

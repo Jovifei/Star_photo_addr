@@ -1,4 +1,4 @@
-import { FINDER_LOCATIONS } from "@/data/observingSites/catalog";
+import catalogElevations from "@/data/observingSites/elevation-index.json";
 
 /**
  * Known prominent mountain summits and viewpoints with curated elevations (m ASL).
@@ -43,11 +43,9 @@ function isValidElevation(value: number | null | undefined): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= -500 && value <= 9000;
 }
 
-/**
- * Resolve only elevations with an explicit source: a supplied geocoder value
- * or one unambiguous exact curated-place name. Coordinates and descriptive
- * labels are not enough to borrow a nearby site's elevation.
- */
+const elevationIndex: Readonly<Record<string, number>> = catalogElevations;
+
+/** Resolve supplied heights or exact names without depending on the full map catalog. */
 export function resolveElevation(name?: string, rawElevation?: number | null): number | null {
   if (isValidElevation(rawElevation)) return Math.round(rawElevation);
 
@@ -58,13 +56,5 @@ export function resolveElevation(name?: string, rawElevation?: number | null): n
     ([peak]) => normalizePlaceName(peak) === normalizedName,
   );
   if (famousPeak) return famousPeak[1];
-
-  const matchingSites = FINDER_LOCATIONS.filter((location) =>
-    isValidElevation(location.elevation) &&
-    [location.name, location.area]
-      .filter((part): part is string => Boolean(part))
-      .some((part) => normalizePlaceName(part) === normalizedName),
-  );
-  if (matchingSites.length !== 1) return null;
-  return Math.round(matchingSites[0]!.elevation!);
+  return Object.hasOwn(elevationIndex, normalizedName) ? elevationIndex[normalizedName]! : null;
 }

@@ -1,15 +1,16 @@
 "use client";
 
 import { useCallback, useId, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useStore } from "@/lib/store";
 import { useGeolocation } from "@/hooks/useGeolocation";
 import type { GeocodeResult } from "@/lib/types";
 import SearchCombobox from "@/components/SearchCombobox";
-import { resolveElevation } from "@/lib/elevationLookup";
-import RecommendationQuickControls from "@/components/RecommendationQuickControls";
 import AdaptiveSheet from "@/components/ui/AdaptiveSheet";
 import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import { LocateFixed, SlidersHorizontal } from "lucide-react";
+
+const RecommendationQuickControls = dynamic(() => import("@/components/RecommendationQuickControls"));
 
 /** Search row + top-level location and recommendation controls. */
 export default function MapSearchCard() {
@@ -21,14 +22,10 @@ export default function MapSearchCard() {
 
   const handlePick = useCallback(
     (result: GeocodeResult) => {
-      const elevation = resolveElevation(
-        result.name,
-        result.elevation,
-      );
       void sampleAt(
         result.latitude,
         result.longitude,
-        elevation,
+        result.elevation,
         result.name,
       );
     },

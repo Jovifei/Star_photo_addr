@@ -18,13 +18,15 @@ import ProductStateBridge from "@/components/ProductStateBridge";
 const location = { id: "point", name: "用户所选点", latitude: 30, longitude: 120, elevation: null, source: "搜索" as const };
 function Harness({ bridge = false }: { bridge?: boolean }) {
   const [showBridge, setShowBridge] = useState(bridge);
-  const { selectLocation, sampleAt } = useStore();
+  const { state, selectLocation, sampleAt } = useStore();
   return createElement(Fragment, null,
     showBridge ? createElement(ProductStateBridge) : null,
     createElement("button", { onClick: () => setShowBridge(true) }, "恢复链接"),
     createElement("button", { onClick: () => void selectLocation(location) }, "选择地点"),
     createElement("button", { onClick: () => void sampleAt(31, 121) }, "手点地图"),
+    createElement("button", { onClick: () => void sampleAt(29.15, 118.41, null, "开化暗夜公园") }, "选择目录名称"),
     createElement("button", { onClick: () => void sampleAt(31, 121, null, undefined, undefined, true) }, "刷新原地点"),
+    createElement("output", { "data-testid": "selected-elevation" }, state.selectedLocation?.elevation ?? "未知"),
     createElement(HomeDataSheet, { children: null, compactContent: null, candidatePane: null }),
   );
 }
@@ -61,6 +63,14 @@ it("opens for a user map selection and does not reopen for the same location", a
   expect(sheet.getAttribute("data-level")).toBe("peek");
   fireEvent.click(screen.getByRole("button", { name: "选择地点" }));
   await waitFor(() => expect(sheet.getAttribute("data-level")).toBe("half"));
+});
+
+it("makes the exact catalog elevation available as soon as a named point is selected", () => {
+  const sheet = setup();
+  fireEvent.click(screen.getByRole("button", { name: "选择目录名称" }));
+  expect(sheet.getAttribute("aria-label")).toContain("开化暗夜公园");
+  expect(sheet.getAttribute("data-level")).toBe("half");
+  expect(screen.getByTestId("selected-elevation").textContent).toBe("432");
 });
 
 it("does not shrink a manually expanded sheet when a URL is restored later", async () => {

@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import { getShanghaiDate } from "@/data/observingSites/catalog";
+import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
+import { FIRE_GLOW_INDEX_BANDS, fireGlowBandLabel } from "@/lib/fireglow";
+import { readProductLinkContext } from "@/lib/productRoutes";
 import FireglowClient from "./FireglowClient";
 import "./fireglow.css";
 
@@ -17,5 +20,13 @@ export default async function FireglowPage({ searchParams }: { searchParams: Pro
       params.append(key, item);
     }
   }
-  return <FireglowClient initialSearch={params.toString()} initialDate={getShanghaiDate()} />;
+  const identity = readProductLinkContext(params).identity;
+  const initialDirectory = identity ? OBSERVING_SITES.filter((site) =>
+    site.name === identity.name ||
+    (identity.sourceScope === "observing" && site.id === identity.sourceId) ||
+    identity.canonicalId === `observing:${site.id}`,
+  ) : [];
+  const levelLabels = FIRE_GLOW_INDEX_BANDS.map(({ level, minimum, maximum }) => ({ level, range: `${minimum}–${maximum}` }));
+  return <FireglowClient initialSearch={params.toString()} initialDate={getShanghaiDate()}
+    initialDirectory={initialDirectory} levelLabels={levelLabels} unknownBandLabel={fireGlowBandLabel("unknown")} />;
 }

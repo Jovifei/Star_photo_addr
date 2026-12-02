@@ -22,23 +22,22 @@ import {
 } from "@/lib/constants";
 import { markerLevelFor } from "@/lib/markerStatus";
 import type { Coordinate } from "@/lib/nearbyDirectorySites";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { CircleMarker as LeafletCircleMarker, Map as LeafletMap } from "leaflet";
 import type { RankedSite } from "./CloudSeaApp";
-import type { ProbabilityOverlay } from "@/lib/cloudseaOverlay";
+import { buildProbabilityOverlay } from "@/lib/cloudseaOverlay";
 import type { CloudSeaConditionLevel } from "@/lib/cloudsea";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
 
 export default function CloudSeaMap({
   initialView,
-  rankedSites, selectedSiteId, pickedPoint, conditionOverlay, onMapReady,
+  rankedSites, selectedSiteId, pickedPoint, onMapReady,
   levelColors, unknownMarkerColor, onSelect, onPick, onBasemapReady,
 }: {
   initialView: { latitude: number; longitude: number; zoom: number };
   rankedSites: RankedSite[];
   selectedSiteId: string | null;
   pickedPoint: Coordinate | null;
-  conditionOverlay: ProbabilityOverlay | null;
   onMapReady: (map: LeafletMap | null) => void;
   levelColors: Record<CloudSeaConditionLevel, string>;
   unknownMarkerColor: string;
@@ -47,6 +46,14 @@ export default function CloudSeaMap({
   onBasemapReady: () => void;
 }) {
   const markerRefs = useRef(new Map<string, LeafletCircleMarker>());
+  const conditionOverlay = useMemo(() => {
+    if (!rankedSites.some(({ window }) => Number.isFinite(window.score))) return null;
+    return buildProbabilityOverlay(rankedSites.map(({ site, window }) => ({
+      latitude: site.latitude,
+      longitude: site.longitude,
+      score: window.score,
+    })));
+  }, [rankedSites]);
   useEffect(() => {
     if (selectedSiteId) markerRefs.current.get(selectedSiteId)?.bringToFront();
   }, [rankedSites, selectedSiteId]);

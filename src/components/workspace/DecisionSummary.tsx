@@ -2,7 +2,7 @@
 
 import { useId, useMemo } from "react";
 import { useStore } from "@/lib/store";
-import { evaluateNight } from "@/lib/scoring";
+import type { NightEvaluation } from "@/lib/types";
 import { forecastSourceFetchedAt, forecastTrustIssue, missingNightInputs } from "@/lib/forecastIntegrity";
 import { isInNight } from "@/lib/nighttime";
 import { buildDecisionSummary } from "@/lib/decisionSummary";
@@ -10,29 +10,16 @@ import { presentRecommendationEligibility, presentSelectedData } from "@/lib/dat
 import type { InspectorTabId } from "@/components/workspace/ContextInspector";
 
 export default function DecisionSummary({
+  evaluation,
   onJumpToEvidence,
   restoringLocationName,
 }: {
+  evaluation: NightEvaluation | null;
   onJumpToEvidence?: (tab: InspectorTabId) => void;
   restoringLocationName?: string | null;
 }) {
   const titleId = useId();
   const { state } = useStore();
-  const leadIndex = Math.max(0, state.nightKeys.indexOf(state.selectedNight));
-  const evaluation = useMemo(() => {
-    if (
-      !state.forecast ||
-      state.forecast.metadata?.model !== state.cloudState.model ||
-      !state.selectedLocation
-    ) return null;
-    return evaluateNight(
-      state.forecast,
-      state.selectedLocation,
-      state.selectedNight,
-      leadIndex,
-    );
-  }, [state.cloudState.model, state.forecast, state.selectedLocation, state.selectedNight, leadIndex]);
-
   const rawForecast = state.forecast;
   const forecast = rawForecast?.metadata?.model === state.cloudState.model
     ? state.forecast

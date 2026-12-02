@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import MapViewportObserver from "@/components/MapViewportObserver";
 import { focusSelectedLocation } from "@/lib/mapViewFocus";
+import { describeSamplePoint } from "@/lib/locationPresentation";
 import MapTileStatus from "@/components/MapTileStatus";
 import BasemapPreviewHandoff from "@/components/BasemapPreviewHandoff";
 import {
@@ -34,10 +35,10 @@ import { useMapBlankTap } from "@/hooks/useMapBlankTap";
 function ClickHandler({
   onSample,
 }: {
-  onSample: (latitude: number, longitude: number) => void;
+  onSample: (latitude: number, longitude: number, name: string) => void;
 }) {
   useMapBlankTap(
-    onSample,
+    (latitude, longitude) => onSample(latitude, longitude, describeSamplePoint(latitude, longitude)),
     ".observing-site-marker, .viewport-rank-marker, .selected-sample-marker, .leaflet-control, .leaflet-popup, .leaflet-tooltip",
   );
   return null;
@@ -113,7 +114,7 @@ export interface MapCanvasProps {
   mapRef: React.RefObject<LeafletMap | null>;
   onReady?: () => void;
   onBasemapReady?: () => void;
-  onSample: (latitude: number, longitude: number) => void;
+  onSample: (latitude: number, longitude: number, name: string) => void;
   center: [number, number];
   zoom: number;
   /** Layer visibility toggles. Unspecified layers default to their documented default. */
@@ -152,6 +153,18 @@ export default function MapCanvas({
   const showViirs = layers?.viirs ?? true;
   const showCloud = layers?.cloud ?? true;
   const showBoundaries = layers?.boundaries ?? true;
+  const [layerPhase, setLayerPhase] = useState(0);
+  useEffect(() => {
+    if (layerPhase === 2) {
+      onReady?.();
+      return;
+    }
+    // Let the base map commit before mounting the weather and reference layers.
+    const frame = window.requestAnimationFrame(() => setLayerPhase(layerPhase + 1));
+    return () => window.cancelAnimationFrame(frame);
+  }, [layerPhase, onReady]);
+  const mountWeatherLayers = layerPhase >= 1;
+  const mountReferenceLayers = layerPhase === 2;
 
   return (
     <MapContainer
@@ -174,7 +187,6 @@ export default function MapCanvas({
       ]}
       maxBoundsViscosity={1.0}
       className="map-canvas"
-      whenReady={() => onReady?.()}
     >
       {/* z-index 1: dark basemap without labels */}
       <TileLayer
@@ -187,19 +199,19 @@ export default function MapCanvas({
       />
       <BasemapPreviewHandoff onComplete={onBasemapReady} />
       {/* z-index 10: Chinese annotation labels (Tianditu cia_w) */}
-      <ChineseLabelLayer />
-      <WorldAtlasOverlay />
-      {showViirs && <ObservingViirsLayer />}
-      {showBoundaries && <BoundaryLayers />}
-      {showCloud && <CloudLayer />}
-      {showCloud && <SatelliteLayer />}
-      {showCloud && <ObservingSitesLayer />}
+      {mountReferenceLayers && <ChineseLabelLayer />}
+      {mountReferenceLayers && <WorldAtlasOverlay />}
+      {mountWeatherLayers && showViirs && <ObservingViirsLayer />}
+      {mountReferenceLayers && showBoundaries && <BoundaryLayers />}
+      {mountWeatherLayers && showCloud && <CloudLayer />}
+      {mountWeatherLayers && showCloud && <SatelliteLayer />}
+      {mountReferenceLayers && showCloud && <ObservingSitesLayer />}
       <ClickHandler onSample={onSample} />
-      <SampleMarker catalogLayerMounted={showCloud} />
+      <SampleMarker catalogLayerMounted={showCloud && mountReferenceLayers} />
       <MapViewportObserver />
       <MapTileStatus />
       <RecenterOnSelected enabled={recenterOnSelect} />
-      {children}
+      {mountReferenceLayers && children}
     </MapContainer>
   );
 }
