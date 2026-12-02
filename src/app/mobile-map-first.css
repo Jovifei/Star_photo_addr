@@ -12,12 +12,13 @@
     height: var(--mobile-visual-height, 100dvh);
     min-height: 0;
     max-height: var(--mobile-visual-height, 100dvh);
-    padding-bottom: var(--product-navigation-height, calc(56px + env(safe-area-inset-bottom)));
+    padding-top: var(--product-navigation-height, calc(56px + env(safe-area-inset-top)));
+    padding-bottom: env(safe-area-inset-bottom);
     overflow: hidden;
   }
 .app-shell > .app-header {
     position: relative;
-    z-index: 70;
+    z-index: 1700;
     display: flex;
     flex: 0 0 auto;
     align-items: center;
@@ -35,17 +36,17 @@
 .app-header .nav-tabs {
     position: fixed;
     z-index: 1100;
-    inset: auto 0 0 0;
+    inset: 0 0 auto;
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: center;
     width: 100%;
     height: auto;
-    min-height: calc(56px + env(safe-area-inset-bottom));
-    padding: 2px max(5px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(5px, env(safe-area-inset-left));
+    min-height: calc(56px + env(safe-area-inset-top));
+    padding: calc(2px + env(safe-area-inset-top)) max(5px, env(safe-area-inset-right)) 2px max(5px, env(safe-area-inset-left));
     gap: 2px;
     border: 0;
-    border-top: 1px solid var(--surface-border);
+    border-bottom: 1px solid var(--surface-border);
     border-radius: 0;
     background: #07141c;
     box-shadow: none;

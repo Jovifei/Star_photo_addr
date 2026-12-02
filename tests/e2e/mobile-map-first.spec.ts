@@ -33,17 +33,19 @@ for (const width of [320, 375, 390, 430, 768, 1024]) {
     await expect(sheet).toHaveAttribute("data-level", "peek");
     const nav = page.getByRole("navigation", { name: "页面导航" });
     const navBox = await nav.boundingBox();
-    expect(navBox!.y + navBox!.height).toBeGreaterThanOrEqual(843);
+    expect(Math.abs(navBox!.y)).toBeLessThanOrEqual(1);
+    const viewportHeight = await page.evaluate(() => innerHeight);
     const top = (await page.locator(".workspace-commandbar").boundingBox())!.y +
       (await page.locator(".workspace-commandbar").boundingBox())!.height;
-    expect(top).toBeLessThanOrEqual(112);
+    expect(top - navBox!.height).toBeLessThanOrEqual(112);
     expect((await map.boundingBox())!.height).toBeGreaterThanOrEqual(220);
     const mapBox = (await map.boundingBox())!;
     const peekBox = (await sheet.boundingBox())!;
-    expect(mapBox.y + mapBox.height).toBeLessThanOrEqual(navBox!.y + 1);
+    expect(mapBox.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height - 1);
+    expect(mapBox.y + mapBox.height).toBeLessThanOrEqual(viewportHeight + 1);
     if (width < 960) {
       expect(Math.abs(mapBox.y + mapBox.height - peekBox.y)).toBeLessThanOrEqual(2);
-      expect(Math.abs(peekBox.y + peekBox.height - navBox!.y)).toBeLessThanOrEqual(2);
+      expect(Math.abs(peekBox.y + peekBox.height - viewportHeight)).toBeLessThanOrEqual(2);
     } else {
       expect(Math.abs(mapBox.y + mapBox.height - peekBox.y - peekBox.height)).toBeLessThanOrEqual(2);
     }

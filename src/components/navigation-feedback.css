@@ -55,13 +55,6 @@
   .product-header .product-nav-feedback { position: relative; }
 }
 
-@media (max-width: 1199px) {
-  .product-nav-feedback .nav-pending-status {
-    inset-block-start: auto;
-    inset-block-end: calc(100% + 4px);
-  }
-}
-
 @keyframes product-nav-selection {
   from { opacity: 0; transform: scaleX(.65); }
 }

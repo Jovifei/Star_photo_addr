@@ -58,7 +58,9 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768]]
       const peek = (await page.getByTestId("mobile-data-sheet").boundingBox())!;
       const nav = (await page.getByRole("navigation", { name: "页面导航" }).boundingBox())!;
       expect(Math.abs(map!.y + map!.height - peek.y)).toBeLessThanOrEqual(2);
-      expect(Math.abs(peek.y + peek.height - nav.y)).toBeLessThanOrEqual(2);
+      expect(Math.abs(nav.y)).toBeLessThanOrEqual(1);
+      const viewportHeight = await page.evaluate(() => innerHeight);
+      expect(Math.abs(peek.y + peek.height - viewportHeight)).toBeLessThanOrEqual(2);
     }
 
     const before = await context.innerText();

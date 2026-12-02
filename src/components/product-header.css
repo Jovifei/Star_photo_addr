@@ -99,8 +99,7 @@
     min-height: 48px;
     flex: 0 0 48px;
   }
-  /* Compact topic navigation lives at the bottom; its empty wrapper must not
-     insert a blank row between search and the persistent date toolbar. */
+  /* The shell reserves space for fixed navigation above search. */
   .app-shell > .app-header.product-header[data-topic-controls="true"] {
     height: 0;
     min-height: 0;
