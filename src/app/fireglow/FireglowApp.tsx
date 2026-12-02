@@ -36,6 +36,41 @@ const FireglowMap = dynamic(() => import("./FireglowMap"), { ssr: false });
 type Phase = "evening" | "morning";
 /** today-0 / +1 / +2 / 三日总览 */
 type RangeMode = 0 | 1 | 2 | 3;
+const OUTLOOK_DAYS = [{ offset: 1, label: "明日" }, { offset: 2, label: "后日" }] as const;
+const OUTLOOK_SOURCE_TIME = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+type OutlookScore = { id: string; name: string; score: number; peakTime: string | null; sourceTime: string };
+
+function outlookScores(
+  snapshot: FireGlowSnapshot | null | undefined,
+  phase: Phase,
+  date: string,
+  model: FireGlowSnapshot["model"],
+  error: string | undefined,
+  now: number,
+) {
+  const scores: OutlookScore[] = [];
+  let hasOlderData = false;
+  for (const site of OBSERVING_SITES) {
+    const window = snapshot?.sites[site.id]?.[phase];
+    if (window?.score == null || fireGlowWindowStatus(window) !== "scored") continue;
+    const quality = fireGlowSiteQuality(snapshot, date, site.id, phase, model, error, now);
+    if (quality.state !== "fresh") {
+      hasOlderData ||= ["expired", "stale", "refresh-failed"].includes(quality.state);
+      continue;
+    }
+    const sourceTime = snapshot?.provenance?.sourcesBySite[site.id]?.[0]?.sourceFetchedAt;
+    if (!sourceTime) continue;
+    scores.push({ id: site.id, name: site.name, score: window.score, peakTime: window.peakTime, sourceTime });
+  }
+  return { scores, hasOlderData };
+}
+
+function highestOutlookScore(scores: OutlookScore[]) {
+  return scores.reduce<OutlookScore | null>((best, score) => !best || score.score > best.score ? score : best, null);
+}
 
 const LEVEL_COLORS: Record<FireGlowProbabilityLevel, string> = {
   p20: "#5f7078",
@@ -134,6 +169,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
   const [rangeMode, setRangeMode] = useState<RangeMode>(topicContext.initialRange);
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "evening");
   const [snapshots, setSnapshots] = useState<Record<string, FireGlowSnapshot | null>>({});
+  const [cachedOutlook, setCachedOutlook] = useState<Record<string, FireGlowSnapshot | null>>({});
   const [dateErrors, setDateErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
@@ -162,6 +198,8 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
     () => (rangeMode === 3 ? [0, 1, 2].map((offset) => shiftDate(baseDate, offset)) : [shiftDate(baseDate, rangeMode)]),
     [baseDate, rangeMode],
   );
+
+  const outlookDates = useMemo(() => OUTLOOK_DAYS.map((day) => shiftDate(baseDate, day.offset)), [baseDate]);
 
   const load = useCallback(
     (dates: string[], { force = false }: { force?: boolean } = {}) => {
@@ -258,6 +296,30 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
     return cleanup;
   }, [activeDates, load]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    // Background summary reads are cache-only. Only the existing date/range controls can initiate a forecast read.
+    void Promise.all(outlookDates.map(async (date) => {
+      let snapshot: FireGlowSnapshot | null = null;
+      try {
+        const response = await fetch(
+          `/api/fireglow/snapshot?date=${date}&model=${model}&cache_only=1`,
+          { signal: controller.signal, cache: "no-store" },
+        );
+        if (response.ok) {
+          const value = await response.json() as FireGlowSnapshot;
+          if (value?.date === date && value.model === model && value.sites && hasUsableFireGlowData(value)) snapshot = value;
+        }
+      } catch {
+        // A cache miss or transport error cannot stand in for a forecast.
+      }
+      return [`${model}|${date}`, snapshot] as const;
+    })).then((entries) => {
+      if (!controller.signal.aborted) setCachedOutlook(Object.fromEntries(entries));
+    });
+    return () => controller.abort();
+  }, [model, outlookDates]);
+
   // Re-evaluate at the first source expiry, including while a tab stays open.
   // Periodic and visibility checks also handle browser suspension/clock changes.
   useEffect(() => {
@@ -266,8 +328,8 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
       clearTimeout(timer);
       const now = Date.now();
       setQualityNow(now);
-      const expiries = activeDates.flatMap((date) =>
-        Object.values(snapshots[date]?.provenance?.sourcesBySite ?? {}).flatMap((group) => Array.isArray(group) ? group : [])
+      const expiries = [...Object.values(snapshots), ...Object.values(cachedOutlook)].flatMap((snapshot) =>
+        Object.values(snapshot?.provenance?.sourcesBySite ?? {}).flatMap((group) => Array.isArray(group) ? group : [])
           .map((source) => Date.parse(source?.sourceFetchedAt ?? "") + FIRE_GLOW_FRESH_MS + 1)
           .filter((expiry) => Number.isFinite(expiry) && expiry > now),
       );
@@ -276,7 +338,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
     timer = setTimeout(tick, 0);
     document.addEventListener("visibilitychange", tick);
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", tick); };
-  }, [activeDates, snapshots]);
+  }, [cachedOutlook, snapshots]);
 
   const ranked = useMemo<RankedSite[]>(() => {
     if (!activeDates.some((date) => snapshots[date])) return [];
@@ -335,6 +397,32 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
   const visibleStatus = requestKey === activeDates.join("|") ? status : "loading";
   const visibleError = requestKey === activeDates.join("|") ? error : "";
   const now = qualityNow ?? 0;
+  const outlook = useMemo(() => {
+    const days = OUTLOOK_DAYS.map((day, index) => {
+      const date = outlookDates[index];
+      const retained = cachedOutlook[`${model}|${date}`];
+      const loaded = snapshots[date]?.model === model ? snapshots[date] : undefined;
+      const snapshot = loaded ?? retained;
+      const { scores, hasOlderData } = outlookScores(snapshot, phase, date, model, dateErrors[date], now);
+      const eligible = scores.filter((entry) => entry.score >= scoreThreshold);
+      return {
+        ...day, date, eligible, validCount: snapshot ? scores.length : null,
+        pending: (visibleStatus === "loading" && activeDates.includes(date))
+          || (!snapshot && retained === undefined && !dateErrors[date]),
+        hasOlderData,
+      };
+    });
+    const nextDayIds = new Set(days[1].eligible.map((entry) => entry.id));
+    const sameIds = new Set(days[0].eligible.filter((entry) => nextDayIds.has(entry.id)).map((entry) => entry.id));
+    const results = days.map((day) => {
+      const best = highestOutlookScore(day.eligible);
+      return { ...day, best, tieCount: best ? day.eligible.filter((entry) => entry.score === best.score).length : 0 };
+    });
+    const commonHighest = days.map((day) => highestOutlookScore(day.eligible.filter((entry) => sameIds.has(entry.id))));
+    const delta = results.every((day) => !day.pending) && commonHighest[0] && commonHighest[1]
+      ? commonHighest[1].score - commonHighest[0].score : null;
+    return { days: results, commonCount: sameIds.size, delta };
+  }, [activeDates, cachedOutlook, dateErrors, model, now, outlookDates, phase, scoreThreshold, snapshots, visibleStatus]);
   const activeSnapshotsHaveUsableData = activeDates.some((date) => {
     const snapshot = snapshots[date];
     return snapshot ? hasUsableFireGlowData(snapshot) : false;
@@ -404,6 +492,61 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
 
   usePublishTopicContext("/fireglow", OBSERVING_SITES, "observing", selectedId, pickedPoint, selectedDateKey, phase, topicContext.incoming, topicContext.preservedDate, model);
 
+  const changeRange = (range: RangeMode) => {
+    topicContext.acceptDate();
+    setRangeMode(range);
+  };
+
+  const outlookPanel = (
+    <section className="fireglow-outlook" aria-label="火烧云明后日比较">
+      <div className="fireglow-outlook-head">
+        <strong>{phase === "evening" ? "晚霞" : "朝霞"} · 明后日</strong>
+        <span>
+          {outlook.delta === null
+            ? "共同点位最高分差 —"
+            : `共同 ${outlook.commonCount} 点 · 最高分后日较明日 ${outlook.delta > 0 ? "+" : ""}${outlook.delta} 分`}
+        </span>
+      </div>
+      {outlook.days.map((day) => {
+        const best = day.pending ? null : day.best;
+        const state = day.pending ? "读取中" : day.hasOlderData ? "存在旧数据"
+          : day.validCount === null ? "快照暂缺"
+          : !day.validCount ? "当前时段无有效评分"
+          : !best ? "无达门槛点位" : "";
+        return (
+          <button
+            key={day.date}
+            type="button"
+            className="fireglow-outlook-day"
+            aria-pressed={rangeMode === day.offset}
+            onClick={() => {
+              changeRange(day.offset);
+              setSelectedId(null);
+              setPickedPoint(null);
+            }}
+          >
+            <span className="fireglow-outlook-date">
+              <strong>{day.label}</strong>
+              <small>{formatCompactCalendarDate(day.date)}</small>
+            </span>
+            <span className="fireglow-outlook-copy">
+              <strong>
+                {best ? `${best.name} · ${best.peakTime ?? "时刻—"}` : state}
+                {best && day.tieCount > 1 ? ` · ${day.tieCount} 点并列首位` : ""}
+              </strong>
+              <small>
+                {model.toUpperCase()} · 有效 {day.pending ? "—" : day.validCount ?? "—"}
+                {best ? ` · ${OUTLOOK_SOURCE_TIME.format(new Date(best.sourceTime))} 采集` : ""}
+                {best && state ? ` · ${state}` : ""}
+              </small>
+            </span>
+            <strong className="fireglow-outlook-score">{best ? `${best.score} 分` : "—"}</strong>
+          </button>
+        );
+      })}
+    </section>
+  );
+
   return (
     <div className="fireglow-root app-shell">
       <TopicMapSearch sites={OBSERVING_SITES}
@@ -436,7 +579,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
                 aria-pressed={rangeMode === option.value}
                 className={rangeMode === option.value ? "active" : ""}
                 title={option.hint}
-                onClick={() => { topicContext.acceptDate(); setRangeMode(option.value); }}
+                onClick={() => changeRange(option.value)}
               >
                 {rangeOptionLabel(option, baseDate)}
               </button>
@@ -491,7 +634,9 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
           ) : null}
         </div>
 
+        <div className="fireglow-outlook-mobile">{outlookPanel}</div>
         <aside className="fireglow-panel" aria-label="火烧云条件指数排行">
+          {outlookPanel}
           <div className="fireglow-panel-head">
             <strong>{phase === "evening" ? "晚霞条件排行" : "朝霞条件排行"}{rangeMode === 3 ? " · 三日最佳" : ` · ${dateLabel(activeDates[0])}`}</strong>
             <span>{dataQualityNotice || (phaseUnavailableNotice ? "数据不足" : visibleStatus === "error" && !hasUsableData ? "数据不可用" : visibleStatus === "loading" ? "正在更新" : `符合 ≥${scoreThreshold}分 ${filteredRanked.length} 个点位`)}</span>
