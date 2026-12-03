@@ -33,7 +33,7 @@ export const dynamic = "force-dynamic";
 function snapshotJson(value: unknown, init?: ResponseInit) {
   if (value && typeof value === "object" && "sites" in value && "generatedAt" in value) {
     const snapshot = qualifyCloudSeaSnapshot(value as CloudSeaSnapshot);
-    return NextResponse.json(snapshotTransport({ ...snapshot, stale: Boolean(snapshot.stale) || !Number.isFinite(snapshotSourceAgeMs(snapshot.provenance)) }), init);
+    return NextResponse.json(snapshotTransport({ ...snapshot, stale: snapshot.stale || Boolean(snapshot.coverageFallback) || !Number.isFinite(snapshotSourceAgeMs(snapshot.provenance)) }), init);
   }
   return NextResponse.json(value, init);
 }
@@ -118,6 +118,20 @@ function isCoverageDegraded(snapshot: CloudSeaSnapshot): boolean {
   );
 }
 
+function lostProviderCoverage(before: CloudSeaSnapshot, after: CloudSeaSnapshot): boolean {
+  const previous = [before.surface?.availableSites ?? 0, before.pressure?.receivedSites ?? 0, before.pressure?.availableSites ?? 0];
+  const incoming = [after.surface?.availableSites ?? 0, after.pressure?.receivedSites ?? 0, after.pressure?.availableSites ?? 0];
+  return previous.every((count, index) => count >= incoming[index]) &&
+    previous.some((count, index) => count > incoming[index]);
+}
+
+function providerCoverageCause(errors: string[]): string {
+  if (errors.some(error => error.includes("天气上游每日额度"))) return "天气供应商每日额度已用尽";
+  if (errors.some(error => error.includes("天气上游限流"))) return "天气供应商限流";
+  if (errors.some(error => /超时|timeout|abort/i.test(error))) return "天气接口部分批次超时";
+  return "天气接口部分地点缺少可用数据";
+}
+
 function degradationMessage(snapshot: CloudSeaSnapshot): string {
   const issues: string[] = [];
   const surface = snapshot.surface;
@@ -166,11 +180,17 @@ function withCacheFreshness(
   };
 }
 
+function settlingCoverageFallback(snapshot: CloudSeaSnapshot): boolean {
+  const fallback = snapshot.coverageFallback;
+  return Boolean(fallback && (currentOpenMeteoRateLimit() ||
+    Date.now() - Date.parse(fallback.attemptedAt) < DEGRADED_REUSE_MS));
+}
+
 async function fetchCloudSeaInputs(
   date: string,
   model: ForecastModel,
   signal: AbortSignal,
-): Promise<PressureForecastBatchResult> {
+) {
   const locations: PressureForecastLocation[] = CLOUD_SEA_SITES.map(
     (site) => ({
       id: site.id,
@@ -185,6 +205,7 @@ async function fetchCloudSeaInputs(
 
   const data: PressureForecastBatchResult["data"] = {};
   const errors: PressureForecastBatchResult["errors"] = {};
+  const surfaceErrors: NonNullable<PressureForecastBatchResult["surfaceErrors"]> = {};
   const surface: NonNullable<PressureForecastBatchResult["surface"]> = {};
   let firstError: unknown;
   let cursor = 0;
@@ -205,6 +226,7 @@ async function fetchCloudSeaInputs(
         Object.assign(surface, result.surface);
         Object.assign(data, result.data);
         Object.assign(errors, result.errors);
+        Object.assign(surfaceErrors, result.surfaceErrors);
       } catch (error) {
         // Keep trustworthy peers from other combined batches; malformed
         // pressure in a successful response can still retain its surface facts.
@@ -227,9 +249,14 @@ async function fetchCloudSeaInputs(
     ),
   );
   if (Object.keys(surface).length === 0) {
-    throw firstError instanceof Error ? firstError : new Error(Object.values(errors)[0] ?? "云海来源没有可用的地面天气");
+    const limit = currentOpenMeteoRateLimit();
+    const failures = Object.values(surfaceErrors);
+    if (limit && failures.some(error => /天气上游(?:每日额度|限流)/u.test(error))) throw limit;
+    const [surfaceError] = failures;
+    throw surfaceError ? new Error(surfaceError) : firstError instanceof Error ? firstError :
+      new Error(Object.values(errors)[0] ?? "云海来源没有可用的地面天气");
   }
-  return { data, errors, surface };
+  return { data, errors, surface, surfaceErrors };
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -261,15 +288,20 @@ export async function GET(request: NextRequest) {
   const key = `${date}|${model}`;
   const persisted = !usableStaleCache(key) ? await readCloudSeaSnapshot(date, model) : null;
   const restored = persisted ? { snapshot: persisted, at: Date.parse(persisted.generatedAt) } : null;
-  if (restored && cacheAgeMs(restored) <= STALE_TTL_MS && isCacheableSnapshot(restored.snapshot)) {
+  if (restored && !usableStaleCache(key) && cacheAgeMs(restored) <= STALE_TTL_MS && isCacheableSnapshot(restored.snapshot)) {
     rememberSnapshot(cache, key, restored.snapshot, restored.at);
   }
 
   const usablePartial = () => [degradedCache.get(key), restored]
     .filter((entry): entry is CachedSnapshot => Boolean(entry &&
       entry.snapshot.date === date && entry.snapshot.model === model &&
+      entry.snapshot.scoreVersion === CLOUD_SEA_SCORE_VERSION &&
       isCoverageDegraded(entry.snapshot) && cacheAgeMs(entry) <= STALE_TTL_MS))
-    .sort((first, second) => cacheAgeMs(first) - cacheAgeMs(second))[0];
+    .sort((first, second) => {
+      if (lostProviderCoverage(first.snapshot, second.snapshot)) return -1;
+      if (lostProviderCoverage(second.snapshot, first.snapshot)) return 1;
+      return cacheAgeMs(first) - cacheAgeMs(second);
+    })[0];
 
   if (params.get("cache_only") === "1") {
     const retained = usableStaleCache(key)?.snapshot;
@@ -291,7 +323,7 @@ export async function GET(request: NextRequest) {
     const last = lastForceAt.get(key) ?? 0;
     const elapsed = Date.now() - last;
     if (elapsed < FORCE_REFRESH_COOLDOWN_MS) {
-      const cached = usableStaleCache(key);
+      const cached = usableStaleCache(key) ?? usablePartial();
       if (cached) {
         return snapshotJson(
           withCacheFreshness(cached, "强制刷新冷却中"),
@@ -326,6 +358,7 @@ export async function GET(request: NextRequest) {
   const cached = cache.get(key);
   if (
     cached &&
+    !cached.snapshot.coverageFallback &&
     isCacheableSnapshot(cached.snapshot) &&
     cacheAgeMs(cached) < TTL_MS &&
     !forceRefresh
@@ -340,21 +373,29 @@ export async function GET(request: NextRequest) {
   }
 
   if (!forceRefresh) {
+    if (cached && cacheAgeMs(cached) <= STALE_TTL_MS && settlingCoverageFallback(cached.snapshot)) {
+      return snapshotJson(cached.snapshot, {
+        headers: { "Cache-Control": "no-store", ...openMeteoRateLimitHeaders(), "X-Cloudsea-Cache": "coverage-regression" },
+      });
+    }
     // The opt-in local store retains genuine partial data for normal GETs only.
-    if (restored && cacheAgeMs(restored) < TTL_MS && isCoverageDegraded(restored.snapshot)) {
-      return snapshotJson({ ...restored.snapshot, refreshError: degradationMessage(restored.snapshot) }, {
-        headers: { "Cache-Control": "no-store", "X-Cloudsea-Cache": "degraded-disk" },
+    if (restored && isCoverageDegraded(restored.snapshot) &&
+        (restored.snapshot.coverageFallback
+          ? cacheAgeMs(restored) <= STALE_TTL_MS && settlingCoverageFallback(restored.snapshot)
+          : cacheAgeMs(restored) < TTL_MS)) {
+      return snapshotJson({ ...restored.snapshot, refreshError: restored.snapshot.refreshError ?? degradationMessage(restored.snapshot) }, {
+        headers: { "Cache-Control": "no-store", ...openMeteoRateLimitHeaders(), "X-Cloudsea-Cache": "degraded-disk" },
       });
     }
 
     const degraded = degradedCache.get(key);
-    if (degraded && Date.now() - degraded.at < DEGRADED_REUSE_MS) {
+    if (degraded && cacheAgeMs(degraded) <= STALE_TTL_MS && Date.now() - degraded.at < DEGRADED_REUSE_MS) {
       const retryAfter = Math.ceil((DEGRADED_REUSE_MS - (Date.now() - degraded.at)) / 1000);
       return snapshotJson(
         {
           ...degraded.snapshot,
           stale: true,
-          refreshError: `${degradationMessage(degraded.snapshot)}；${retryAfter} 秒内沿用上次部分结果，未重复请求上游`,
+          refreshError: `${degraded.snapshot.refreshError ?? degradationMessage(degraded.snapshot)}；${retryAfter} 秒内沿用上次部分结果，未重复请求上游`,
         },
         {
           headers: {
@@ -383,8 +424,33 @@ export async function GET(request: NextRequest) {
           inputs.errors,
         );
         const tagged = { ...snapshot, providerValidationVersion: PROVIDER_VALIDATION_VERSION };
-        await writeCloudSeaSnapshot(tagged);
-        return tagged;
+        const coverage = presentCloudSeaSnapshot(tagged);
+        const providerErrors = [...Object.values(inputs.errors), ...Object.values(inputs.surfaceErrors)];
+        const cause = providerCoverageCause(providerErrors);
+        const previous = usableStaleCache(key) ?? usablePartial();
+        if (previous && (lostProviderCoverage(previous.snapshot, coverage) ||
+            (isCacheableSnapshot(previous.snapshot) && !isCacheableSnapshot(tagged)))) {
+          const retained: CloudSeaSnapshot = {
+            ...previous.snapshot,
+            coverageFallback: {
+              attemptedAt: tagged.generatedAt,
+              surfaceAvailableSites: coverage.surface?.availableSites ?? 0,
+              pressureReceivedSites: coverage.pressure?.receivedSites ?? 0,
+              pressureCompleteSites: coverage.pressure?.availableSites ?? 0,
+              cause,
+            },
+            refreshError: `${cause}，本次覆盖下降，沿用上一批天气，仅供参考`,
+          };
+          const retainedComplete = isCacheableSnapshot(retained);
+          rememberSnapshot(retainedComplete ? cache : degradedCache, key, retained, retainedComplete ? previous.at : Date.now());
+          await writeCloudSeaSnapshot(retained);
+          return retained;
+        }
+        const accepted = isCoverageDegraded(tagged) && providerErrors.length
+          ? { ...tagged, refreshError: cause }
+          : tagged;
+        await writeCloudSeaSnapshot(accepted);
+        return accepted;
       } finally {
         clearTimeout(timeout);
       }
@@ -400,6 +466,15 @@ export async function GET(request: NextRequest) {
 
   try {
     const snapshot = await activeTask;
+    if (snapshot.coverageFallback) {
+      return snapshotJson(snapshot, {
+        headers: {
+          "Cache-Control": "no-store",
+          ...openMeteoRateLimitHeaders(),
+          "X-Cloudsea-Cache": "coverage-regression",
+        },
+      });
+    }
     // Partial surface or pressure coverage remains useful only as an explicit
     // degraded result: it is never promoted to the normal TTL, only reused for
     // the short DEGRADED_REUSE_MS window above.
@@ -407,7 +482,7 @@ export async function GET(request: NextRequest) {
     if (cacheable) rememberSnapshot(cache, key, snapshot);
     if (!cacheable) {
       if (isCoverageDegraded(snapshot)) rememberSnapshot(degradedCache, key, snapshot);
-      const reason = degradationMessage(snapshot);
+      const reason = [degradationMessage(snapshot), snapshot.refreshError].filter(Boolean).join("；");
       const fallback = usableStaleCache(key);
       if (fallback) {
         return snapshotJson(
@@ -423,7 +498,7 @@ export async function GET(request: NextRequest) {
       }
     }
     return snapshotJson(
-      cacheable ? snapshot : { ...snapshot, refreshError: degradationMessage(snapshot) },
+      cacheable ? snapshot : { ...snapshot, refreshError: [degradationMessage(snapshot), snapshot.refreshError].filter(Boolean).join("；") },
       {
         headers: {
           "Cache-Control": cacheable

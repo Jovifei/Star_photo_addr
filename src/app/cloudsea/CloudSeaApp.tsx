@@ -39,7 +39,7 @@ import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
 import { selectCloudSeaWindow } from "@/lib/cloudseaWindowSelection";
-import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, type OutlookOffset } from "./CloudSeaOutlook";
+import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, describeCloudSeaCoverageFallback, type OutlookOffset } from "./CloudSeaOutlook";
 import "./cloudsea.css";
 
 const CloudSeaSiteDetail = dynamic(() => import("./CloudSeaSiteDetail"), {
@@ -307,6 +307,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 }
                 snapshot = qualifyCloudSeaSnapshot(payload);
                 lastError = undefined;
+                if (snapshot.coverageFallback) break;
                 const pressureComplete = hasCompleteCloudSeaCoverage(
                   snapshot.pressure,
                   CLOUD_SEA_SITES.length,
@@ -582,6 +583,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const sourceNotices = activeDates.flatMap((date) => {
     const snapshot = snapshots[date];
     if (!snapshot) return [];
+    const fallbackNotice = describeCloudSeaCoverageFallback(snapshot);
+    if (fallbackNotice) return [dateLabel(date) + "：旧数据 · 仅供参考。 " + fallbackNotice];
     const age = snapshotSourceAgeMs(snapshot.provenance);
     if (!Number.isFinite(age)) return [`${dateLabel(date)}：天气来源时间待核，仅供参考`];
     return age > CLOUD_SEA_SNAPSHOT_FRESH_MS

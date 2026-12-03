@@ -159,6 +159,13 @@ export interface CloudSeaSnapshot {
   source: string;
   stale: boolean;
   refreshError?: string;
+  coverageFallback?: {
+    attemptedAt: string;
+    surfaceAvailableSites: number;
+    pressureReceivedSites: number;
+    pressureCompleteSites: number;
+    cause?: string;
+  };
   surface?: CloudSeaSurfaceSummary;
   pressure?: CloudSeaPressureSummary;
   sites: Record<string, CloudSeaSiteScore>;

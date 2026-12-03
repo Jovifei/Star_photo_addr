@@ -26,6 +26,15 @@ const sourceTimeFormat = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
 
+export function describeCloudSeaCoverageFallback(snapshot: CloudSeaSnapshot) {
+  const fallback = snapshot.coverageFallback;
+  if (!fallback) return null;
+  const total = CLOUD_SEA_SITES.length;
+  const count = (value: number) => Number.isInteger(value) && value >= 0 && value <= total ? value : "—";
+  return "本次地面 " + count(fallback.surfaceAvailableSites) + "/" + total +
+    " · 压力层收到 " + count(fallback.pressureReceivedSites) + "/" + total + "，沿用上批";
+}
+
 function hasWeather(window: CloudSeaWindowScore) {
   return [window.lowCloud, window.midCloud, window.highCloud, window.humidity, window.windSpeed]
     .some(Number.isFinite);
@@ -63,12 +72,14 @@ function summarizeDay(
   const collectedAt = knownSource
     ? sourceTimeFormat.format(Math.min(...sources.map((source) => Date.parse(source.sourceFetchedAt!))))
     : null;
-  const status = !knownSource ? "来源时间待核"
+  const fallbackNotice = describeCloudSeaCoverageFallback(snapshot);
+  const status = fallbackNotice ? "旧数据"
+    : !knownSource ? "来源时间待核"
     : snapshot.stale ? "旧数据"
     : complete ? "覆盖完整"
     : "部分覆盖";
   return { status, peaks, tied, facts, scoreCount: knownSource ? scored.length : null, total, pressure, surface, collectedAt,
-    reference: !knownSource || snapshot.stale };
+    reference: !knownSource || snapshot.stale || Boolean(fallbackNotice), fallbackNotice };
 }
 
 export default function CloudSeaOutlook({
@@ -112,6 +123,7 @@ export default function CloudSeaOutlook({
                 <p className="cloudsea-outlook-meta">
                   地面 {summary.surface ?? "—"}/{summary.total} · 压力层完整 {summary.pressure ?? "—"}/{summary.total}
                 </p>
+                {summary.fallbackNotice ? <p className="cloudsea-outlook-meta">{summary.fallbackNotice}</p> : null}
                 {summary.tied > 1 ? <p className="cloudsea-outlook-meta">{summary.tied} 座山峰并列最高</p> : null}
                 {summary.peaks.length ? <ul className="cloudsea-outlook-peaks" aria-label="已评分山峰">
                   {summary.peaks.map(({ site, window }) => (

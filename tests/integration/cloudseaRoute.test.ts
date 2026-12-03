@@ -218,6 +218,148 @@ describe("GET /api/cloudsea/snapshot", () => {
     }
   });
 
+  it("preserves the better real snapshot when a later GFS refresh loses whole batches", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-regression-"));
+    const date = "2026-12-05";
+    const file = path.join(directory, "cloudsea-" + date + "-gfs.json");
+    const query = "date=" + date + "&model=gfs";
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let degraded = false;
+    const provider = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const firstLatitude = url.searchParams.get("latitude")?.split(",")[0];
+      const batch = [0, 18, 36].findIndex(index => firstLatitude === String(CLOUD_SEA_SITES[index].latitude));
+      const surfaceFallback = url.searchParams.get("models") === "ncep_gfs013";
+      if (degraded && (batch === 2 || surfaceFallback)) return Response.json({}, { status: 503 });
+      const rows = Array.from({ length: coordinateCount(url) }, (_, index) => {
+        if (degraded && batch === 0) return pressureEntry(date);
+        return batch === 0 && index === 0 ? missingPressureEntry(date) : combinedEntry(date);
+      });
+      return Response.json(rows);
+    });
+    vi.stubGlobal("fetch", provider);
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const original = await (await GET(request(query))).json();
+      expect(original.surface.availableSites).toBe(54);
+      expect(original.pressure.receivedSites).toBe(53);
+      expect(original.pressure.availableSites).toBeLessThan(54);
+
+      // Exercise the disk candidate and its original source age after a process restart.
+      vi.resetModules();
+      vi.advanceTimersByTime(35 * 60_000);
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      degraded = true;
+      const refresh = await restarted(request(query + "&refresh=1"));
+      expect(refresh.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      expect(refresh.headers.get("Retry-After")).toBeNull();
+      const retained = await refresh.json();
+      expect(retained).toMatchObject({
+        stale: true,
+        generatedAt: original.generatedAt,
+        coverageFallback: { surfaceAvailableSites: 18, pressureReceivedSites: 36, pressureCompleteSites: 18,
+          cause: "天气接口部分地点缺少可用数据" },
+      });
+      expect(retained.provenance).toEqual(original.provenance);
+      expect(retained.sites).toEqual(original.sites);
+      expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+        stale: false, generatedAt: original.generatedAt, coverageFallback: retained.coverageFallback,
+      });
+      const cooling = await restarted(request(query + "&refresh=1"));
+      expect(cooling.headers.get("X-Cloudsea-Cache")).toBe("refresh-cooldown");
+      expect((await cooling.json()).coverageFallback).toEqual(retained.coverageFallback);
+
+      vi.resetModules();
+      const { GET: secondRestart } = await import("@/app/api/cloudsea/snapshot/route");
+      const retainedAfterRestart = await secondRestart(request(query + "&cache_only=1&allow_partial=1"));
+      expect(await retainedAfterRestart.json()).toMatchObject({ stale: true, coverageFallback: retained.coverageFallback });
+      const callsBeforeCooldownRead = provider.mock.calls.length;
+      const ordinaryCooldownRead = await secondRestart(request(query));
+      expect(await ordinaryCooldownRead.json()).toMatchObject({ stale: true, coverageFallback: retained.coverageFallback });
+      expect(provider).toHaveBeenCalledTimes(callsBeforeCooldownRead);
+
+      degraded = false;
+      vi.advanceTimersByTime(61_000);
+      const recovered = await (await secondRestart(request(query))).json();
+      expect(recovered.generatedAt).not.toBe(original.generatedAt);
+      expect(recovered.coverageFallback).toBeUndefined();
+      expect(recovered.stale).toBe(false);
+      expect(recovered.surface.availableSites).toBe(54);
+
+      // Once the old batch has genuinely expired, disclose the current partial response.
+      degraded = true;
+      vi.advanceTimersByTime(6 * 60 * 60_000 + 1000);
+      const current = await secondRestart(request(query + "&refresh=1"));
+      expect(current.headers.get("X-Cloudsea-Cache")).toBe("degraded");
+      expect(await current.json()).toMatchObject({ stale: false, surface: { availableSites: 18 } });
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(file).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("keeps the complete disk snapshot when all locations return but a pressure window loses valid evidence", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-complete-"));
+    const date = "2026-12-05";
+    const file = path.join(directory, "cloudsea-" + date + "-gfs.json");
+    const query = "date=" + date + "&model=gfs";
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.stubGlobal("fetch", successfulFetch());
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const full = await (await GET(request(query))).json();
+      expect(full.pressure.availableSites).toBe(54);
+      const cloudsea = await import("@/lib/cloudsea");
+      const build = cloudsea.buildCloudSeaSnapshot;
+      vi.spyOn(cloudsea, "buildCloudSeaSnapshot").mockImplementationOnce((...args) => {
+        const result = build(...args);
+        const id = CLOUD_SEA_SITES[0].id;
+        const morning = { ...result.sites[id].morning };
+        const evening = { ...result.sites[id].evening };
+        delete (morning as Partial<typeof morning>).pressureStatus;
+        delete (evening as Partial<typeof evening>).pressureStatus;
+        return { ...result, sites: { ...result.sites, [id]: { morning, evening } } };
+      });
+      const refreshed = await GET(request(query + "&refresh=1"));
+      expect(refreshed.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      expect(await refreshed.json()).toMatchObject({
+        stale: true, coverageFallback: { surfaceAvailableSites: 54, pressureReceivedSites: 54, pressureCompleteSites: 53 },
+      });
+      vi.resetModules();
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      const cacheOnly = await restarted(request(query + "&cache_only=1"));
+      expect(cacheOnly.headers.get("X-Cloudsea-Cache")).toBe("cache-only");
+      expect(await cacheOnly.json()).toMatchObject({
+        stale: true, pressure: full.pressure, provenance: full.provenance,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(file).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("reports GFS surface fallback rate limiting if pressure arrived but no site has surface weather", async () => {
+    const date = "2026-12-05";
+    const provider = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("models") === "ncep_gfs013") {
+        return Response.json({ reason: "rate limit" }, { status: 429, headers: { "Retry-After": "22" } });
+      }
+      return Response.json(Array.from({ length: coordinateCount(url) }, () => pressureEntry(date)));
+    });
+    vi.stubGlobal("fetch", provider);
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const response = await GET(request("date=" + date + "&model=gfs"));
+    expect(response.status).toBe(429);
+    expect(response.headers.get("X-Weather-Limit")).toBe("temporary");
+    expect(response.headers.get("Retry-After")).toBe("22");
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("天气上游限流") });
+  });
+
   it("takes surface and pressure from the same native-grid response without a separate surface request", async () => {
     const requested: URL[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {

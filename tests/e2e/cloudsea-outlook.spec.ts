@@ -17,8 +17,9 @@ function calendar(now: Date) {
   return { today, tomorrow, after };
 }
 
-function snapshot(date: string, now: Date, { old = false, surfaceOnly = false, allTied = false } = {}) {
-  const siteIds = allTied ? [...ids, "cs-longwangshan"] : ids;
+function snapshot(date: string, now: Date, { old = false, surfaceOnly = false, allTied = false, scoreCount = 0 } = {}) {
+  const siteIds = scoreCount ? CLOUD_SEA_SITES.slice(0, scoreCount).map((site) => site.id)
+    : allTied ? [...ids, "cs-longwangshan"] : ids;
   const at = now.getTime() - (old ? 31 * 60_000 : 0);
   const { generatedAt, provenance } = freshCloudSeaFixture(siteIds, at);
   if (surfaceOnly) for (const id of ids) provenance.sourcesBySite[id] = provenance.sourcesBySite[id].filter((source) => source.dataset === "surface");
@@ -211,4 +212,55 @@ test("云海供应商退避时仍读明后日部分缓存，冷却后只补读�
     { date: today, cacheOnly: false, allowPartial: false, force: false },
     { date: after, cacheOnly: false, allowPartial: false, force: false },
   ]);
+});
+
+test("云海覆盖退步保留 36 个原评分，新批覆盖单列，选点可核对原来源", async ({ page }) => {
+  const now = new Date();
+  const { after } = calendar(now);
+  await page.clock.setFixedTime(now);
+  const previous = snapshot(after, now, { old: true, scoreCount: 36 });
+  const originalSource = new Date(now.getTime() - 34 * 60_000).toISOString();
+  previous.provenance.sourcesBySite[first.id][0].sourceFetchedAt = originalSource;
+  const retained = {
+    ...previous,
+    refreshError: "覆盖退步已保留原批次",
+    coverageFallback: {
+      attemptedAt: now.toISOString(),
+      surfaceAvailableSites: total,
+      pressureReceivedSites: 10,
+      pressureCompleteSites: 8,
+    },
+  };
+  let afterReads = 0;
+  await page.route("**/api/cloudsea/snapshot**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const date = params.get("date")!;
+    if (date !== after) return route.fulfill({ json: snapshot(date, now) });
+    if (params.has("cache_only")) return route.fulfill({ json: previous });
+    afterReads += 1;
+    return route.fulfill({ headers: { "X-Cloudsea-Cache": "coverage-regression" }, json: retained });
+  });
+
+  await page.goto("/cloudsea");
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  const afterCard = outlook.locator(".cloudsea-outlook-day").filter({
+    has: page.getByRole("button", { name: "后日排行" }),
+  });
+  await expect(afterCard).toContainText("有效评分 36/" + total);
+  await expect(afterCard).toContainText("本次地面 " + total + "/" + total + " · 压力层收到 10/" + total + "，沿用上批");
+  await expect(afterCard).toContainText("旧数据");
+  await expect(afterCard).toContainText("仅供参考");
+  await expect(afterCard).toContainText("最早采集");
+  expect(afterReads).toBe(1);
+
+  await afterCard.getByRole("button", { name: "后日排行" }).click();
+  await expect(page.getByTestId("cloudsea-evidence-status")).toContainText("覆盖退步已保留原批次");
+  expect(afterReads).toBe(2);
+
+  const top = afterCard.getByRole("button", { name: "后日 " + first.name + "证据" });
+  await expect(top).toContainText("80/100");
+  await top.click();
+  const disclosure = page.getByTestId("snapshot-source-times");
+  await disclosure.locator("summary").click();
+  await expect(disclosure).toContainText("原始采集 " + originalSource);
 });
