@@ -119,7 +119,7 @@ test("云海旧证据、缺压层及真实供应商冷却分别呈现", async ({
   expect(requests.filter((url) => url.searchParams.get("date") === tomorrow && !url.searchParams.has("cache_only")))
     .toHaveLength(1);
   await page.clock.fastForward(2_100);
-  await outlook.getByRole("button", { name: "重试缺失日期" }).click();
+  await expect.poll(() => afterReads).toBe(2);
   await expect(outlook.getByRole("button", { name: "后日排行" })).toContainText("部分覆盖");
   await expect(outlook.getByRole("button", { name: "后日 " + first.name + "证据" })).toContainText("仅天气证据");
   await expect(outlook).toContainText("压力层完整 0/" + total);
@@ -312,6 +312,7 @@ test("云海覆盖回退遇上供应商限流时冷却后自动恢复一次", as
     },
   };
   const recoveredAt = new Date(now.getTime() + 61_000);
+  const recovered = snapshot(after, recoveredAt);
   let ordinaryReads = 0;
   await page.route("**/api/cloudsea/snapshot**", (route) => {
     const params = new URL(route.request().url()).searchParams;
@@ -323,7 +324,7 @@ test("云海覆盖回退遇上供应商限流时冷却后自动恢复一次", as
       headers: { "Retry-After": "60", "X-Weather-Limit": "temporary", "X-Cloudsea-Cache": "coverage-regression" },
       json: retained,
     });
-    return route.fulfill({ json: snapshot(date, recoveredAt) });
+    return route.fulfill({ json: recovered });
   });
 
   await page.goto("/cloudsea?model=gfs&phase=morning");
@@ -343,7 +344,7 @@ test("云海覆盖回退遇上供应商限流时冷却后自动恢复一次", as
   const sourceTime = new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai", month: "numeric", day: "numeric",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  }).format(recoveredAt);
+  }).format(new Date(recovered.provenance.sourcesBySite[first.id][0].sourceFetchedAt));
   await expect(afterCard).toContainText(sourceTime);
   expect(ordinaryReads).toBe(2);
   await page.clock.fastForward(120_000);
