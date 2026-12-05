@@ -229,6 +229,7 @@ test("云海覆盖退步保留 36 个原评分，新批覆盖单列，选点可�
       surfaceAvailableSites: total,
       pressureReceivedSites: 10,
       pressureCompleteSites: 8,
+      scoredSites: { morning: 10, evening: 26 },
     },
   };
   let afterReads = 0;
@@ -248,6 +249,7 @@ test("云海覆盖退步保留 36 个原评分，新批覆盖单列，选点可�
   });
   await expect(afterCard).toContainText("有效评分 36/" + total);
   await expect(afterCard).toContainText("本次地面 " + total + "/" + total + " · 压力层收到 10/" + total + "，沿用上批");
+  await expect(afterCard).toContainText(`新批可评分：晨间 10/${total} · 傍晚 26/${total}`);
   await expect(afterCard).toContainText("旧数据");
   await expect(afterCard).toContainText("仅供参考");
   await expect(afterCard).toContainText("最早采集");
@@ -264,3 +266,115 @@ test("云海覆盖退步保留 36 个原评分，新批覆盖单列，选点可�
   await disclosure.locator("summary").click();
   await expect(disclosure).toContainText("原始采集 " + originalSource);
 });
+
+test("短横屏可查看云海对比、地图与山峰详情", async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  const now = new Date();
+  await page.clock.setFixedTime(now);
+  await page.route("**/api/cloudsea/snapshot**", (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date")!;
+    return route.fulfill({ json: snapshot(date, now) });
+  });
+
+  await page.goto("/cloudsea?model=gfs&phase=morning");
+  const navigation = page.getByRole("navigation", { name: "页面导航" });
+  await expect(navigation.getByRole("link")).toHaveCount(4);
+  await expect(navigation).toBeInViewport();
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  const mountain = outlook.getByRole("button", { name: "明日 " + first.name + "证据" });
+  await expect(mountain).toBeVisible();
+
+  const map = page.locator(".cloudsea-map-pane");
+  const sheet = page.getByTestId("mobile-data-sheet");
+  await map.scrollIntoViewIfNeeded();
+  const mapBounds = await map.boundingBox();
+  const sheetBounds = await sheet.boundingBox();
+  expect(mapBounds?.height).toBeGreaterThanOrEqual(180);
+  expect(sheetBounds?.height).toBeGreaterThanOrEqual(180);
+  await expect(map).toBeInViewport();
+  await expect(sheet).toBeInViewport();
+
+  await mountain.click();
+  await expect(sheet.getByTestId("cloudsea-window-evidence")).toBeVisible();
+  await expect(navigation).toBeInViewport();
+});
+
+test("云海覆盖回退遇上供应商限流时冷却后自动恢复一次", async ({ page }) => {
+  const now = new Date(calendar(new Date()).today + "T12:00:00+08:00");
+  const { after } = calendar(now);
+  await page.clock.install({ time: now });
+  const old = snapshot(after, now, { old: true, scoreCount: 36 });
+  const retained = {
+    ...old,
+    coverageFallback: {
+      attemptedAt: now.toISOString(), surfaceAvailableSites: 18,
+      pressureReceivedSites: 36, pressureCompleteSites: 18,
+    },
+  };
+  const recoveredAt = new Date(now.getTime() + 61_000);
+  let ordinaryReads = 0;
+  await page.route("**/api/cloudsea/snapshot**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const date = params.get("date")!;
+    if (date !== after) return route.fulfill({ json: snapshot(date, now) });
+    if (params.has("cache_only")) return route.fulfill({ json: old });
+    ordinaryReads += 1;
+    if (ordinaryReads === 1) return route.fulfill({
+      headers: { "Retry-After": "60", "X-Weather-Limit": "temporary", "X-Cloudsea-Cache": "coverage-regression" },
+      json: retained,
+    });
+    return route.fulfill({ json: snapshot(date, recoveredAt) });
+  });
+
+  await page.goto("/cloudsea?model=gfs&phase=morning");
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  const afterCard = outlook.locator(".cloudsea-outlook-day").filter({
+    has: page.getByRole("button", { name: "后日排行" }),
+  });
+  await expect(afterCard).toContainText("有效评分 36/" + total);
+  await expect(afterCard).toContainText("沿用上批");
+  await expect(page.getByRole("button", { name: "冷却中", exact: true })).toBeDisabled();
+  expect(ordinaryReads).toBe(1);
+  await page.clock.fastForward(59_000);
+  expect(ordinaryReads).toBe(1);
+  await page.clock.fastForward(2_100);
+  await expect(afterCard).toContainText("有效评分 2/" + total);
+  await expect(afterCard).not.toContainText("沿用上批");
+  const sourceTime = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai", month: "numeric", day: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).format(recoveredAt);
+  await expect(afterCard).toContainText(sourceTime);
+  expect(ordinaryReads).toBe(2);
+  await page.clock.fastForward(120_000);
+  expect(ordinaryReads).toBe(2);
+});
+
+for (const status of [429, 503]) {
+  test(`云海上游持续 ${status} 冷却时只自动重试一次`, async ({ page }) => {
+    const now = new Date(calendar(new Date()).today + "T12:00:00+08:00");
+    const { after } = calendar(now);
+    await page.clock.install({ time: now });
+    let ordinaryReads = 0;
+    await page.route("**/api/cloudsea/snapshot**", (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const date = params.get("date")!;
+      if (date !== after) return route.fulfill({ json: snapshot(date, now) });
+      if (params.has("cache_only")) return route.fulfill({ json: snapshot(date, now, { old: true }) });
+      ordinaryReads += 1;
+      return route.fulfill({ status, headers: { "Retry-After": "60", "X-Weather-Limit": "temporary" },
+        json: { error: "供应商暂不可用" } });
+    });
+
+    await page.goto("/cloudsea?model=gfs&phase=morning");
+    const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+    await expect(outlook.getByRole("button", { name: "后日排行" })).toContainText("旧数据");
+    await expect.poll(() => ordinaryReads).toBe(1);
+    await expect(page.getByRole("button", { name: "冷却中", exact: true })).toBeDisabled();
+    await page.clock.fastForward(60_100);
+    await expect.poll(() => ordinaryReads).toBe(2);
+    await expect(page.getByRole("button", { name: "冷却中", exact: true })).toBeDisabled();
+    await page.clock.fastForward(120_000);
+    expect(ordinaryReads).toBe(2);
+  });
+}

@@ -164,6 +164,7 @@ export interface CloudSeaSnapshot {
     surfaceAvailableSites: number;
     pressureReceivedSites: number;
     pressureCompleteSites: number;
+    scoredSites?: { morning: number; evening: number };
     cause?: string;
   };
   surface?: CloudSeaSurfaceSummary;

@@ -12,6 +12,7 @@ import {
   presentCloudSeaSnapshot,
   qualifyCloudSeaSnapshot,
   type CloudSeaSnapshot,
+  type CloudSeaWindowScore,
 } from "@/lib/cloudsea";
 import {
   currentOpenMeteoRateLimit,
@@ -123,6 +124,17 @@ function lostProviderCoverage(before: CloudSeaSnapshot, after: CloudSeaSnapshot)
   const incoming = [after.surface?.availableSites ?? 0, after.pressure?.receivedSites ?? 0, after.pressure?.availableSites ?? 0];
   return previous.every((count, index) => count >= incoming[index]) &&
     previous.some((count, index) => count > incoming[index]);
+}
+
+function lostWindowEvidence(before: CloudSeaWindowScore | undefined, after: CloudSeaWindowScore | undefined): boolean {
+  if (Number.isFinite(before?.score) && !Number.isFinite(after?.score)) return true;
+  const previous = before?.coverage;
+  const incoming = after?.coverage;
+  return Boolean(previous && (
+    previous.surfaceValidHours > (incoming?.surfaceValidHours ?? 0) ||
+    previous.pressureHours > (incoming?.pressureHours ?? 0) ||
+    previous.scoreableHours > (incoming?.scoreableHours ?? 0)
+  ));
 }
 
 function providerCoverageCause(errors: string[]): string {
@@ -429,7 +441,18 @@ export async function GET(request: NextRequest) {
         const cause = providerCoverageCause(providerErrors);
         const previous = usableStaleCache(key) ?? usablePartial();
         if (previous && (lostProviderCoverage(previous.snapshot, coverage) ||
-            (isCacheableSnapshot(previous.snapshot) && !isCacheableSnapshot(tagged)))) {
+            (isCacheableSnapshot(previous.snapshot) && !isCacheableSnapshot(tagged)) ||
+            CLOUD_SEA_SITES.some(({ id }) => {
+              const before = previous.snapshot.sites[id];
+              const after = coverage.sites[id];
+              return lostWindowEvidence(before?.morning, after?.morning) ||
+                lostWindowEvidence(before?.evening, after?.evening);
+            }))) {
+          const scoredSites = { morning: 0, evening: 0 };
+          for (const { id } of CLOUD_SEA_SITES) {
+            if (Number.isFinite(coverage.sites[id]?.morning?.score)) scoredSites.morning += 1;
+            if (Number.isFinite(coverage.sites[id]?.evening?.score)) scoredSites.evening += 1;
+          }
           const retained: CloudSeaSnapshot = {
             ...previous.snapshot,
             coverageFallback: {
@@ -437,6 +460,7 @@ export async function GET(request: NextRequest) {
               surfaceAvailableSites: coverage.surface?.availableSites ?? 0,
               pressureReceivedSites: coverage.pressure?.receivedSites ?? 0,
               pressureCompleteSites: coverage.pressure?.availableSites ?? 0,
+              scoredSites,
               cause,
             },
             refreshError: `${cause}，本次覆盖下降，沿用上一批天气，仅供参考`,

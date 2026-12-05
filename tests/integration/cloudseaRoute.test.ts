@@ -301,6 +301,122 @@ describe("GET /api/cloudsea/snapshot", () => {
     }
   });
 
+  it("retains 36 morning scores when a new batch only scores 10 with unchanged coverage totals", async () => {
+    const date = "2026-12-05";
+    const query = `date=${date}&model=gfs`;
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-window-regression-"));
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    const siteIndices = [
+      0, 1, 2, 3, 4, 5, 6, 9, 10, 12, 13, 14, 15, 16, 18, 19, 20, 21,
+      22, 23, 24, 25, 26, 27, 28, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+    ];
+    let morningCount = 36;
+    let strongerWind = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const firstLatitude = url.searchParams.get("latitude")?.split(",")[0];
+      const start = [0, 18, 36].find(index => String(CLOUD_SEA_SITES[index].latitude) === firstLatitude);
+      if (start === undefined) throw new Error("Unexpected GFS batch");
+      return Response.json(Array.from({ length: coordinateCount(url) }, (_, index) => {
+        const row = combinedEntry(date);
+        const indexInCoverage = siteIndices.indexOf(start + index);
+        const morning = indexInCoverage >= 0 && indexInCoverage < morningCount;
+        const evening = morningCount === 10 && indexInCoverage >= 10;
+        Object.assign(row.hourly, {
+          cloud_cover_low: [...(morning ? [75, 78, 80, 76] : [null, null, null, 76]),
+            ...(evening ? [75, 78, 80] : [null, null, null])],
+        });
+        if (strongerWind) Object.assign(row.hourly, { wind_speed_10m: TIME.map(() => 5) });
+        return row;
+      }));
+    }));
+    const countMorning = (snapshot: { sites: Record<string, { morning: { score: number | null } }> }) =>
+      Object.values(snapshot.sites).filter(site => Number.isFinite(site.morning.score)).length;
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const previous = await (await GET(request(query))).json();
+      expect(countMorning(previous)).toBe(36);
+      expect(previous).toMatchObject({
+        surface: { availableSites: 0 },
+        pressure: { receivedSites: 54, availableSites: 0 },
+      });
+
+      morningCount = 10;
+      vi.advanceTimersByTime(61_000);
+      const refresh = await GET(request(query + "&refresh=1"));
+      expect(refresh.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      const retained = await refresh.json();
+      expect(retained).toMatchObject({
+        stale: true, generatedAt: previous.generatedAt, provenance: previous.provenance,
+        coverageFallback: { scoredSites: { morning: 10, evening: 26 } },
+      });
+      expect(retained.sites).toEqual(previous.sites);
+
+      morningCount = 36;
+      strongerWind = true;
+      vi.advanceTimersByTime(61_000);
+      const recovered = await (await GET(request(query + "&refresh=1"))).json();
+      expect(countMorning(recovered)).toBe(36);
+      expect(recovered.coverageFallback).toBeUndefined();
+      expect(recovered.generatedAt).not.toBe(previous.generatedAt);
+      expect(CLOUD_SEA_SITES.some(({ id }) =>
+        Number.isFinite(previous.sites[id].morning.score) &&
+        Number.isFinite(recovered.sites[id].morning.score) &&
+        recovered.sites[id].morning.score < previous.sites[id].morning.score)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(path.join(directory, `cloudsea-${date}-gfs.json`)).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("does not replace the same-date disk batch when a pressure receipt gain masks lost ground coverage", async () => {
+    const date = "2026-12-05";
+    const query = `date=${date}&model=gfs`;
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-crossed-coverage-"));
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let crossed = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (crossed && url.searchParams.get("models") === "ncep_gfs013") {
+        return Response.json({}, { status: 503 });
+      }
+      const firstLatitude = url.searchParams.get("latitude")?.split(",")[0];
+      const batch = [0, 18, 36].findIndex(index => firstLatitude === String(CLOUD_SEA_SITES[index].latitude));
+      const rows = Array.from({ length: coordinateCount(url) }, (_, index) => {
+        if (crossed && batch < 2) return pressureEntry(date);
+        return !crossed && batch === 0 && index === 0 ? missingPressureEntry(date) : combinedEntry(date);
+      });
+      return Response.json(rows);
+    }));
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const previous = await (await GET(request(query))).json();
+      expect(previous).toMatchObject({ surface: { availableSites: 54 }, pressure: { receivedSites: 53 } });
+
+      crossed = true;
+      vi.advanceTimersByTime(61_000);
+      vi.resetModules();
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      const refresh = await restarted(request(query + "&refresh=1"));
+      expect(refresh.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      const retained = await refresh.json();
+      expect(retained).toMatchObject({
+        stale: true, generatedAt: previous.generatedAt, provenance: previous.provenance,
+        coverageFallback: { surfaceAvailableSites: 18, pressureReceivedSites: 54 },
+      });
+      expect(retained.sites).toEqual(previous.sites);
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(path.join(directory, `cloudsea-${date}-gfs.json`)).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
   it("keeps the complete disk snapshot when all locations return but a pressure window loses valid evidence", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-complete-"));
     const date = "2026-12-05";

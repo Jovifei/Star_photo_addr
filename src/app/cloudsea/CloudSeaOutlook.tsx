@@ -31,8 +31,9 @@ export function describeCloudSeaCoverageFallback(snapshot: CloudSeaSnapshot) {
   if (!fallback) return null;
   const total = CLOUD_SEA_SITES.length;
   const count = (value: number) => Number.isInteger(value) && value >= 0 && value <= total ? value : "—";
-  return "本次地面 " + count(fallback.surfaceAvailableSites) + "/" + total +
-    " · 压力层收到 " + count(fallback.pressureReceivedSites) + "/" + total + "，沿用上批";
+  const coverage = `本次地面 ${count(fallback.surfaceAvailableSites)}/${total} · 压力层收到 ${count(fallback.pressureReceivedSites)}/${total}，沿用上批`;
+  if (!fallback.scoredSites) return coverage;
+  return `${coverage}。新批可评分：晨间 ${count(fallback.scoredSites.morning)}/${total} · 傍晚 ${count(fallback.scoredSites.evening)}/${total}`;
 }
 
 function hasWeather(window: CloudSeaWindowScore) {

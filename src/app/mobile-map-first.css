@@ -403,6 +403,15 @@
 }
 
 @media (max-width: 1199px) and (max-height: 520px) {
+  .app-shell.cloudsea-root {
+    overflow-x: hidden;
+    overflow-y: auto;
+    scroll-padding-top: var(--product-navigation-height, 56px);
+  }
+  .cloudsea-root .cloudsea-body {
+    flex: 0 0 220px;
+    min-height: 220px;
+  }
   .mobile-map-panel-dock.is-open {
     position: fixed; inset: 0; width: 100vw; height: var(--mobile-visual-height, 100dvh);
     overflow: hidden; z-index: 2800;

@@ -182,6 +182,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const latestSnapshots = useRef(rawSnapshots);
   const outlookCacheReads = useRef(new Map<string, Promise<CloudSeaSnapshot | null>>());
   const attemptedOutlook = useRef(new Set<string>());
+  const pendingOutlookRetry = useRef(new Set<string>());
+  const retriedOutlookCooldown = useRef(new Set<string>());
   useEffect(() => { latestSnapshots.current = rawSnapshots; }, [rawSnapshots]);
 
   const recordCooldown = useCallback((response: Response) => {
@@ -212,7 +214,11 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const expiryRevision = useDataExpiry(sourceDeadlines);
   useEffect(() => {
     if (!retryAt) return;
-    const timer = window.setTimeout(() => setCooling(false), Math.max(0, retryAt - Date.now()));
+    const timer = window.setTimeout(() => {
+      for (const key of pendingOutlookRetry.current) attemptedOutlook.current.delete(key);
+      pendingOutlookRetry.current.clear();
+      setCooling(false);
+    }, Math.max(0, retryAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [retryAt]);
   const snapshots = useMemo(() => {
@@ -481,7 +487,16 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             const accepted = result.snapshot;
             setSnapshots((previous) => ({ ...previous, [date]: accepted }));
           }
-          if (result) recordCooldown(result.response);
+          if (result) {
+            const limited = recordCooldown(result.response);
+            if (limited && (!result.snapshot || snapshotIsOld(result.snapshot)) &&
+              !retriedOutlookCooldown.current.has(key)) {
+              pendingOutlookRetry.current.add(key);
+              retriedOutlookCooldown.current.add(key);
+            } else if (!limited && result.snapshot && !snapshotIsOld(result.snapshot)) {
+              retriedOutlookCooldown.current.delete(key);
+            }
+          }
         }
         setOutlookSettled((previous) => previous[key] ? previous : { ...previous, [key]: true });
       }
