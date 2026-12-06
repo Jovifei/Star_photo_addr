@@ -319,7 +319,7 @@ test("fireglow date and phase switch real data and stale snapshot forces refresh
   });
   await expect(page.locator(".fireglow-map-status")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "明日" }).click();
+  await page.getByRole("group", { name: "预测日期" }).getByRole("button", { name: "明日" }).click();
   await expect(list.locator("li").first()).toContainText("那曲暗夜公园", {
     timeout: 20000,
   });

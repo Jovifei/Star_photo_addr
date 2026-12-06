@@ -4,7 +4,7 @@
 export default function MapSetup({ hidden }: { hidden: boolean }) {
   return (
     <div
-      className={`map-setup${hidden ? " hidden" : ""}`}
+      className="map-setup"
       role="status"
       aria-hidden={hidden || undefined}
     >

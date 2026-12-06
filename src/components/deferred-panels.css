@@ -1,6 +1,6 @@
 /* Noninitial panel presentation, in original source cascade order. */
 /* src/app/globals.css */
-.candidate-provenance { margin: 7px 0 0; color: var(--muted); font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
+.candidate-provenance { margin: 7px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .candidate-model-select { display: inline-flex; align-items: center; gap: 7px; margin: 2px 0 8px; color: var(--muted); font-size: 10px; }
 .candidate-model-select select { min-height: 34px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 4px 26px 4px 9px; background: var(--panel-2); color: var(--text); font: inherit; }
 .candidate-model-switch-btn { display: block; min-height: 36px; margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--green); border-radius: var(--radius-sm); background: #0c2a33; color: var(--green-soft); font: inherit; font-size: 10px; cursor: pointer; }
@@ -1717,13 +1717,13 @@
 }
 
 .candidate-date-tab-title {
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 700;
   line-height: 1.2;
 }
 
 .candidate-date-tab-sub {
-  font-size: 9px;
+  font-size: 12px;
   font-family: var(--font-data);
   opacity: 1;
 }
@@ -1811,17 +1811,17 @@
 }
 
 .candidate-name {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 700;
   color: #f8fafc;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .candidate-name,
-.candidate-meta { line-height: max(21px, 1.5em); }
+.candidate-meta { line-height: 1.35; }
 
 .candidate-meta {
-  font-size: 10px;
+  font-size: 12px;
   color: #79919b;
   margin-top: 1px;
 }
@@ -1904,9 +1904,9 @@
 }
 
 .candidate-metrics-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
   background: rgba(5, 15, 22, 0.55);
   border: 1px solid rgba(165, 205, 216, 0.08);
   border-radius: 8px;
@@ -1915,12 +1915,12 @@
 
 .candidate-metric-item {
   display: flex;
-  flex: 1 1 max-content;
   min-width: 0;
   max-width: 100%;
-  align-items: center;
-  gap: 3px;
-  font-size: 10px;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: #8da3ad;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1929,6 +1929,7 @@
 .candidate-metric-item > span { min-width: 0; line-height: 1.5; }
 
 .candidate-metric-item .metric-icon {
+  align-self: center;
   opacity: 0.65;
   flex-shrink: 0;
 }

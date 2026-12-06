@@ -103,7 +103,7 @@ function readFireglowFromDisk(date: string, model: string): FireGlowSnapshot | n
   }
 }
 
-export function fireglowSnapshotAgeMs(snapshot: FireGlowSnapshot): number {
+function fireglowSnapshotAgeMs(snapshot: FireGlowSnapshot): number {
   const generatedAt = Date.parse(snapshot.generatedAt);
   if (!Number.isFinite(generatedAt)) return Number.POSITIVE_INFINITY;
   return Math.max(0, Date.now() - generatedAt, fireGlowSourceAgeMs(snapshot.provenance));

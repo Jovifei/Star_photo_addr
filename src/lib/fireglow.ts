@@ -58,6 +58,8 @@ export interface FireGlowWindowScore {
   referenceTime?: string | null;
   precipitationMm?: number | null;
   score: number | null;
+  /** Arithmetic mean of valid hourly conditions in the same window, when recorded. */
+  meanScore?: number;
   band: FireGlowBand;
   bandLabel: string;
   /** 条件指数分段文案，如 “60–80”；字段名为兼容旧快照保留。 */
@@ -435,8 +437,10 @@ function scoreWindow(
   }
   let best = candidates[0];
   let bestScore = -1;
+  let scoreSum = 0;
   for (const hour of candidates) {
     const value = scoreHour(hour);
+    scoreSum += clamp(value, 0, 100);
     if (value > bestScore) {
       bestScore = value;
       best = hour;
@@ -460,6 +464,7 @@ function scoreWindow(
     referenceTime: best.time,
     precipitationMm: best.precip,
     score,
+    meanScore: Math.round(scoreSum / candidates.length),
     band,
     bandLabel: BAND_LABELS[band],
     probabilityLabel: indexBand?.label ?? null,

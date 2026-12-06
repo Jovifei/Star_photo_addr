@@ -1561,3 +1561,303 @@
     scrollbar-gutter: auto;
   }
 }
+
+.cloudsea-outlook-strip {
+  flex: none;
+  min-width: 0;
+  padding: 8px 12px 2px;
+}
+
+.cloudsea-outlook {
+  min-width: 0;
+  color: var(--cs-text);
+}
+
+.cloudsea-outlook-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 7px;
+}
+
+.cloudsea-outlook-heading h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.cloudsea-outlook-heading span,
+.cloudsea-outlook-meta,
+.cloudsea-outlook-empty {
+  color: var(--cs-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.cloudsea-outlook-days {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 7px;
+}
+
+.cloudsea-outlook-day {
+  min-width: 0;
+  padding: 0 7px 6px;
+  border: 1px solid var(--cs-line);
+  border-radius: 9px;
+  background: #091b25;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.cloudsea-outlook-date,
+.cloudsea-outlook-peaks button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+}
+
+.cloudsea-outlook-date {
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.cloudsea-outlook-date small,
+.cloudsea-outlook-date span {
+  color: var(--cs-muted);
+  font-size: 11px;
+}
+
+.cloudsea-outlook-date[aria-pressed="true"],
+.cloudsea-outlook button:hover {
+  color: #a7edf1;
+}
+
+.cloudsea-outlook :is(button, select):focus-visible {
+  outline: 2px solid #9bdadd;
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.cloudsea-outlook-meta,
+.cloudsea-outlook-empty {
+  margin: 0 0 2px;
+}
+
+.cloudsea-outlook-peaks {
+  margin: 3px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cloudsea-outlook-peaks li {
+  border-top: 1px solid var(--cs-line);
+}
+
+.cloudsea-outlook-peaks button {
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 13px;
+}
+
+.cloudsea-outlook-peaks small {
+  color: #9bcfd6;
+  font-size: 12px;
+}
+
+.cloudsea-outlook-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cloudsea-outlook-metrics span {
+  min-width: 0;
+}
+
+.cloudsea-outlook-comparison {
+  min-width: 0;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cs-line);
+}
+
+.cloudsea-outlook-comparison-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+
+.cloudsea-outlook-comparison-heading h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.cloudsea-outlook-comparison-heading span,
+.cloudsea-outlook-selection label,
+.cloudsea-outlook-no-value {
+  color: var(--cs-muted);
+  font-size: 12px;
+}
+
+.cloudsea-outlook-selection {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+
+.cloudsea-outlook-selection label {
+  min-width: 0;
+}
+
+.cloudsea-outlook-selection select {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 2px;
+  padding: 2px 5px;
+  border: 1px solid var(--cs-line-strong);
+  border-radius: 6px;
+  background: #091b25;
+  color: var(--cs-text);
+  font: inherit;
+}
+
+.cloudsea-outlook-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cloudsea-outlook-table th,
+.cloudsea-outlook-table td {
+  padding: 2px 5px;
+  border-bottom: 1px solid var(--cs-line);
+  text-align: start;
+}
+
+.cloudsea-outlook-table th:first-child {
+  width: 24%;
+}
+
+.cloudsea-outlook-table button {
+  width: 100%;
+  min-height: 44px;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: #9bcfd6;
+  text-align: start;
+  cursor: pointer;
+}
+
+.cloudsea-outlook-table small {
+  font-size: inherit;
+}
+
+.cloudsea-outlook button:active:not(:disabled) {
+  background: rgba(72, 181, 181, .18);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cloudsea-outlook button {
+    transition: background-color 150ms ease-out, color 150ms ease-out;
+  }
+}
+
+@media (min-width: 1200px) {
+  .cloudsea-outlook {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: start;
+  }
+
+  .cloudsea-outlook-heading {
+    grid-area: 1 / 1;
+  }
+
+  .cloudsea-outlook-days {
+    grid-area: 2 / 1;
+  }
+
+  .cloudsea-outlook-comparison {
+    grid-area: 1 / 2 / 3;
+    margin: 0;
+    padding: 0 0 0 12px;
+    border-top: 0;
+    border-inline-start: 1px solid var(--cs-line);
+  }
+}
+
+.cloudsea-outlook-retry {
+  min-height: 44px;
+  padding: 4px 7px;
+  border: 1px solid var(--cs-line);
+  border-radius: 6px;
+  background: transparent;
+  color: #a7edf1;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cloudsea-outlook-retry:disabled {
+  color: var(--cs-muted);
+  cursor: default;
+}
+
+.cloudsea-model-compatibility {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 8px 18px 0;
+  padding: 4px 9px;
+  border: 1px solid var(--cs-line);
+  border-radius: 9px;
+  background: #0d2732;
+  color: var(--cs-text);
+  font-size: 13px;
+}
+
+.cloudsea-model-compatibility p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.cloudsea-model-compatibility button {
+  min-height: 44px;
+  padding: 5px 10px;
+  border: 1px solid #82b8c3;
+  border-radius: 6px;
+  background: #143c48;
+  color: #edfbff;
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-model-compatibility {
+    margin-inline: 12px;
+  }
+}

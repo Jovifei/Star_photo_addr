@@ -18,7 +18,7 @@ describe("MapSetup accessibility lifecycle", () => {
 
   it("hides stale loading semantics after readiness without removing the fade overlay", () => {
     const markup = renderSetup(true);
-    expect(markup).toContain('class="map-setup hidden"');
+    expect(markup).toContain('class="map-setup"');
     expect(markup).toContain('role="status"');
     expect(markup).toContain('aria-hidden="true"');
     expect(markup).toContain("正在加载地图图层");

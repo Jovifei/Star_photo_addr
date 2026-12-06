@@ -1,9 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { providerUnits } from "../fixtures/providerUnits";
 import {
   buildPressureForecastBatchUrl,
-  fetchPressureForecast,
-  fetchPressureForecastBatch,
   hasUsablePressureProfile,
   parsePressureForecast,
   PRESSURE_LEVELS,
@@ -54,6 +52,15 @@ function rawPressure(
     hourly,
   };
 }
+
+let fetchPressureForecast: typeof import("@/lib/pressure")["fetchPressureForecast"];
+let fetchPressureForecastBatch: typeof import("@/lib/pressure")["fetchPressureForecastBatch"];
+
+beforeEach(async () => {
+  // Each provider scenario owns its clock and its process-local request ledger.
+  vi.resetModules();
+  ({ fetchPressureForecast, fetchPressureForecastBatch } = await import("@/lib/pressure"));
+});
 
 afterEach(() => {
   vi.useRealTimers();

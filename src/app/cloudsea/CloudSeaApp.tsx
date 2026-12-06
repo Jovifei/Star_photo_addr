@@ -38,6 +38,7 @@ import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
 import { selectCloudSeaWindow } from "@/lib/cloudseaWindowSelection";
+import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, describeCloudSeaCoverageFallback, type OutlookOffset } from "./CloudSeaOutlook";
 import "./cloudsea.css";
 
 const CloudSeaSiteDetail = dynamic(() => import("./CloudSeaSiteDetail"), {
@@ -114,6 +115,21 @@ interface SnapshotLoadResult {
   error?: string;
 }
 
+function snapshotIsOld(snapshot: CloudSeaSnapshot) {
+  return snapshot.stale || snapshotSourceAgeMs(snapshot.provenance) > CLOUD_SEA_SNAPSHOT_FRESH_MS;
+}
+
+async function requestOutlookDate(date: string, model: CloudSeaSnapshot["model"], cacheOnly: boolean, signal: AbortSignal) {
+  const suffix = cacheOnly ? "cache_only=1&allow_partial=1" : "refresh=0";
+  const response = await fetch("/api/cloudsea/snapshot?date=" + date + "&model=" + model + "&" + suffix, {
+    cache: "no-store",
+    signal,
+  });
+  const data = response.ok ? await response.json() as CloudSeaSnapshot : null;
+  const snapshot = data?.sites && data.date === date && data.model === model ? qualifyCloudSeaSnapshot(data) : null;
+  return { response, snapshot };
+}
+
 // Older snapshots embed coverage totals in refreshError. Replace only those
 // generated phrases with the validated counts, preserving other diagnostics.
 const embeddedCoverage = /^(?:本次)?(?:地面天气(?:仅)? \d+\/\d+ 地点窗口完整|压力层(?:仅)? \d+\/\d+ 地点(?:可用|完整(?:，收到 \d+ 个，其中 \d+ 个为部分覆盖)?))(，正在使用较早的成功快照)?$/u;
@@ -149,11 +165,52 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const [baseDate, setBaseDate] = useState(initialDate);
   const topicContext = useTopicContext(CLOUD_SEA_SITES, "cloudsea", baseDate, initialSearch);
   const model = topicContext.incoming.model ?? "gfs";
+  const nativePressureModel = model === "gfs" || model === "icon";
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "morning");
   const [range, setRange] = useState<RangeMode>(topicContext.initialRange);
   const [rawSnapshots, setSnapshots] = useState<Record<string, CloudSeaSnapshot>>(
     {},
   );
+  const [outlookSettled, setOutlookSettled] = useState<Record<string, boolean>>({});
+  const [outlookRevision, setOutlookRevision] = useState(0);
+  const [primarySettled, setPrimarySettled] = useState("");
+  const [outlookIntent, setOutlookIntent] = useState(0);
+  const [retryAt, setRetryAt] = useState(0);
+  const [cooldownNotice, setCooldownNotice] = useState<string | null>(null);
+  const cooling = Boolean(cooldownNotice);
+  const retryAtRef = useRef(0);
+  const cooldownLabel = useRef("供应商冷却中");
+  const latestSnapshots = useRef(rawSnapshots);
+  const outlookCacheReads = useRef(new Map<string, Promise<CloudSeaSnapshot | null>>());
+  const attemptedOutlook = useRef(new Set<string>());
+  const pendingOutlookRetry = useRef(new Set<string>());
+  const retriedOutlookCooldown = useRef(new Set<string>());
+  useEffect(() => { latestSnapshots.current = rawSnapshots; }, [rawSnapshots]);
+
+  const recordCooldown = useCallback((response: Response) => {
+    const value = response.headers.get("Retry-After");
+    if (response.headers.get("X-Cloudsea-Cache") === "cache-only-miss") return false;
+    if (response.status !== 429 && value === null) return false;
+    if (response.ok && response.headers.get("X-Cloudsea-Cache") === "degraded-reuse" &&
+      !response.headers.has("X-Weather-Limit")) return false;
+    const now = Date.now();
+    const seconds = value !== null && /^\d+$/.test(value) ? Number(value) * 1_000 : NaN;
+    const duration = Number.isFinite(seconds) ? seconds : Date.parse(value ?? "") - now;
+    const deadline = now + (Number.isFinite(duration) ? Math.max(1_000, duration) : 60_000);
+    if (deadline > retryAtRef.current) {
+      retryAtRef.current = deadline;
+      const source = response.headers.get("X-Weather-Limit-Source");
+      cooldownLabel.current = source === "local-storage" ? "本地取数记录暂不可用"
+        : source === "local-budget" ? "本地取数额度冷却中"
+        : source === "local-queue" ? "本地取数队列繁忙"
+        : source === "local-refresh" ? "本地刷新冷却中"
+        : "供应商冷却中";
+      setRetryAt(deadline);
+      setCooldownNotice(cooldownLabel.current);
+    }
+    return true;
+  }, []);
+
   const sourceDeadlines = useMemo(() => Object.values(rawSnapshots).flatMap((snapshot) =>
     Object.values(snapshot.provenance?.sourcesBySite ?? {}).flatMap((sources) => sources.flatMap((source) => {
       const timestamp = source.sourceFetchedAt;
@@ -163,13 +220,24 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     })),
   ), [rawSnapshots]);
   const expiryRevision = useDataExpiry(sourceDeadlines);
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = window.setTimeout(() => {
+      for (const key of pendingOutlookRetry.current) attemptedOutlook.current.delete(key);
+      pendingOutlookRetry.current.clear();
+      setCooldownNotice(null);
+    }, Math.max(0, retryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [retryAt]);
   const snapshots = useMemo(() => {
     void expiryRevision;
-    return Object.fromEntries(Object.entries(rawSnapshots).map(([date, snapshot]) => [date, {
-      ...snapshot,
-      stale: snapshot.stale || snapshotSourceAgeMs(snapshot.provenance) > CLOUD_SEA_SNAPSHOT_FRESH_MS,
-    }]));
-  }, [rawSnapshots, expiryRevision]);
+    return Object.fromEntries(Object.entries(rawSnapshots)
+      .filter(([date, snapshot]) => snapshot.date === date && snapshot.model === model)
+      .map(([date, snapshot]) => [date, {
+        ...snapshot,
+        stale: snapshotIsOld(snapshot),
+      }]));
+  }, [rawSnapshots, expiryRevision, model]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [dataNotice, setDataNotice] = useState("");
@@ -202,14 +270,25 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   }, [baseDate, range]);
 
   const primaryDate = activeDates[0];
+  const primaryKey = model + "|" + activeDates.join("|");
+  const outlookDates = useMemo(() => CLOUD_SEA_OUTLOOK_DAYS.map((day) => shiftDate(baseDate, day.offset)), [baseDate]);
 
   const fetchSnapshots = useCallback(
     async (forceRefresh = false) => {
       const requestId = snapshotRequestIdRef.current + 1;
       snapshotRequestIdRef.current = requestId;
       snapshotControllerRef.current?.abort();
+      if (retryAtRef.current > Date.now()) {
+        snapshotControllerRef.current = null;
+        setRefreshing(false);
+        setLoading(false);
+        setDataNotice(cooldownLabel.current + "，保留现有结果。");
+        setPrimarySettled(primaryKey);
+        return;
+      }
       const controller = new AbortController();
       snapshotControllerRef.current = controller;
+      setPrimarySettled("");
       setRefreshing(forceRefresh);
       setDataNotice("");
       setLoadFailed(false);
@@ -232,7 +311,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 cache: "no-store",
                 signal: controller.signal,
               });
-              providerCooldown = response.status === 429 || response.headers.has("Retry-After");
+              providerCooldown = recordCooldown(response);
               const payload = (await response.json().catch(() => null)) as
                 | (CloudSeaSnapshot & { error?: string })
                 | null;
@@ -242,6 +321,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 }
                 snapshot = qualifyCloudSeaSnapshot(payload);
                 lastError = undefined;
+                if (snapshot.coverageFallback) break;
                 const pressureComplete = hasCompleteCloudSeaCoverage(
                   snapshot.pressure,
                   CLOUD_SEA_SITES.length,
@@ -276,7 +356,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           }
           results.push({ date, snapshot, error: lastError });
           if (providerCooldown) {
-            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: "天气供应商冷却中，未继续请求后续日期" });
+            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期" });
             break;
           }
         }
@@ -343,10 +423,11 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           snapshotControllerRef.current = null;
           setLoading(false);
           setRefreshing(false);
+          setPrimarySettled(primaryKey);
         }
       }
     },
-    [activeDates, model],
+    [activeDates, model, primaryKey, recordCooldown],
   );
 
   useEffect(() => {
@@ -361,6 +442,76 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       snapshotControllerRef.current = null;
     };
   }, [fetchSnapshots]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const reads = new Map<string, Promise<CloudSeaSnapshot | null>>();
+    outlookCacheReads.current = reads;
+    for (const date of outlookDates) {
+      const key = model + "|" + date;
+      const current = latestSnapshots.current[date];
+      if (current?.date === date && current.model === model && !snapshotIsOld(current)) {
+        reads.set(key, Promise.resolve(current));
+        continue;
+      }
+      const pending = Promise.resolve().then(async () => {
+        if (controller.signal.aborted) return null;
+        const result = await requestOutlookDate(date, model, true, controller.signal).catch(() => null);
+        if (controller.signal.aborted || !result?.snapshot) return null;
+        const snapshot = result.snapshot;
+        setSnapshots((previous) => {
+          const current = previous[date];
+          if (current?.date === date && current.model === model &&
+            (!snapshotIsOld(current) || snapshotIsOld(snapshot))) return previous;
+          return { ...previous, [date]: snapshot };
+        });
+        return snapshot;
+      });
+      reads.set(key, pending);
+    }
+    return () => controller.abort();
+  }, [model, outlookDates, outlookRevision]);
+
+  useEffect(() => {
+    if (primarySettled !== primaryKey || loading || refreshing) return;
+    const controller = new AbortController();
+    const readOutlook = async () => {
+      for (const date of outlookDates) {
+        if (controller.signal.aborted) return;
+        const key = model + "|" + date;
+        const snapshot = latestSnapshots.current[date];
+        if (snapshot?.date === date && snapshot.model === model && !snapshotIsOld(snapshot)) continue;
+        const cached = await outlookCacheReads.current.get(key);
+        if (controller.signal.aborted) return;
+        if (cached && !snapshotIsOld(cached)) continue;
+        // Cache reads only inspect local data. Ordinary reads wait for the selected date
+        // and count as attempted even if a later selection cancels the pending response.
+        if (nativePressureModel && !activeDates.includes(date) &&
+          !attemptedOutlook.current.has(key) && retryAtRef.current <= Date.now()) {
+          attemptedOutlook.current.add(key);
+          const result = await requestOutlookDate(date, model, false, controller.signal).catch(() => null);
+          if (controller.signal.aborted) return;
+          if (result?.snapshot) {
+            const accepted = result.snapshot;
+            setSnapshots((previous) => ({ ...previous, [date]: accepted }));
+          }
+          if (result) {
+            const limited = recordCooldown(result.response);
+            if (limited && (!result.snapshot || snapshotIsOld(result.snapshot)) &&
+              !retriedOutlookCooldown.current.has(key)) {
+              pendingOutlookRetry.current.add(key);
+              retriedOutlookCooldown.current.add(key);
+            } else if (!limited && result.snapshot && !snapshotIsOld(result.snapshot)) {
+              retriedOutlookCooldown.current.delete(key);
+            }
+          }
+        }
+        setOutlookSettled((previous) => previous[key] ? previous : { ...previous, [key]: true });
+      }
+    };
+    void readOutlook();
+    return () => controller.abort();
+  }, [activeDates, cooling, loading, model, nativePressureModel, outlookDates, outlookRevision, primaryKey, primarySettled, recordCooldown, refreshing]);
 
   const rankedSites = useMemo<RankedSite[]>(() => {
     const hasData = activeDates.some((date) => Boolean(snapshots[date]));
@@ -440,6 +591,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const sourceNotices = activeDates.flatMap((date) => {
     const snapshot = snapshots[date];
     if (!snapshot) return [];
+    const fallbackNotice = describeCloudSeaCoverageFallback(snapshot);
+    if (fallbackNotice) return [dateLabel(date) + "：旧数据 · 仅供参考。 " + fallbackNotice];
     const age = snapshotSourceAgeMs(snapshot.provenance);
     if (!Number.isFinite(age)) return [`${dateLabel(date)}：天气来源时间待核，仅供参考`];
     return age > CLOUD_SEA_SNAPSHOT_FRESH_MS
@@ -511,6 +664,53 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
 
   usePublishTopicContext("/cloudsea", CLOUD_SEA_SITES, "cloudsea", selectedSiteId, pickedPoint, selectedContext?.dateKey ?? primaryDate, phase, topicContext.incoming, topicContext.preservedDate, model);
 
+  const changeRange = (next: RangeMode) => {
+    topicContext.acceptDate();
+    setRange(next);
+  };
+  const openOutlook = (offset: OutlookOffset, siteId?: string) => {
+    changeRange(offset);
+    if (siteId) {
+      handleSelectSite(siteId);
+    } else {
+      if (range === offset && !loading && !snapshots[shiftDate(baseDate, offset)]) void fetchSnapshots();
+    }
+    setOutlookIntent((value) => value + 1);
+    requestAnimationFrame(() => {
+      const anchor = mobile ? ".cloudsea-root .mobile-data-sheet" : ".cloudsea-root .cloudsea-sidebar-header";
+      document.querySelector(anchor)?.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const retryOutlook = () => {
+    if (cooling) return;
+    for (const date of outlookDates) {
+      if (snapshots[date]) continue;
+      const key = model + "|" + date;
+      attemptedOutlook.current.delete(key);
+    }
+    setOutlookSettled({});
+    setOutlookRevision((value) => value + 1);
+    if (activeDates.length === 1 && outlookDates.includes(primaryDate) && !snapshots[primaryDate] && !loading) {
+      void fetchSnapshots();
+    }
+  };
+  const outlook = (
+    <CloudSeaOutlook
+      days={CLOUD_SEA_OUTLOOK_DAYS.map((day, index) => {
+        const date = outlookDates[index];
+        return { ...day, date, snapshot: snapshots[date] ?? (outlookSettled[model + "|" + date] ? null : undefined) };
+      })}
+      phase={phase}
+      model={model}
+      range={range}
+      threshold={scoreThreshold}
+      cooling={cooldownNotice}
+      onDate={openOutlook}
+      onSite={openOutlook}
+      onRetry={nativePressureModel ? retryOutlook : undefined}
+    />
+  );
+
   return (
     <div className="cloudsea-root app-shell">
       <TopicMapSearch sites={CLOUD_SEA_SITES}
@@ -553,7 +753,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 type="button"
                 aria-pressed={range === option.value}
                 className={range === option.value ? "active" : ""}
-                onClick={() => { topicContext.acceptDate(); setRange(option.value); }}
+                onClick={() => changeRange(option.value)}
                 title={option.hint}
               >
                 {rangeOptionLabel(option, baseDate)}
@@ -565,14 +765,14 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             type="button"
             className="cloudsea-refresh"
             onClick={() => void fetchSnapshots(true)}
-            disabled={refreshing}
+            disabled={refreshing || cooling}
             title="强制更新最新云海条件数据"
           >
             <RefreshCw
               size={14}
               className={refreshing ? "is-spinning" : ""}
             />
-            <span>{refreshing ? "正在计算..." : "更新数据"}</span>
+            <span>{refreshing ? "正在计算..." : cooling ? "冷却中" : "更新数据"}</span>
           </button>
         </div>
       </ProductHeader>
@@ -580,275 +780,288 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       {topicContext.dateNotice ? <p role="status" className="location-transfer-notice">{topicContext.dateNotice}</p> : null}
 
 
-      <details className="cloudsea-beta-banner forecast-method-note">
-        <summary>{model.toUpperCase()} 模型 · 条件指数，非实测概率</summary>
-        <p>
-        Beta · 条件指数综合 Open-Meteo {model.toUpperCase()} surface 天气与压力层数值模式剖面；云底/云顶、山顶相对层位和逆温均为模式推导，不是探空或现场仪器实测，也不是实拍样本校准的事件概率。
-        </p>
-      </details>
-      <main
-        className="cloudsea-body"
-        data-inspector-open={selectedSite ? "true" : "false"}
-      >
-        <div className="cloudsea-map-pane">
-          <CloudSeaMap
-            initialView={initialMapView}
-            rankedSites={rankedSites}
-            selectedSiteId={selectedSiteId}
-            pickedPoint={pickedPoint}
-            onBasemapReady={() => setBasemapReady(true)}
-            onMapReady={mapFocus.setMap}
-            levelColors={LEVEL_COLORS}
-            unknownMarkerColor={UNKNOWN_MARKER_COLOR}
-            onSelect={(id) => { setPickedPoint(null); setSelectedSiteId(id); }}
-            onPick={(point) => { setSelectedSiteId(null); setPickedPoint(point); }}
-          />
-          <BasemapPreview {...initialMapView} ready={basemapReady} />
+      {!nativePressureModel ? <div className="cloudsea-model-compatibility">
+        <p>当前 {model.toUpperCase()} 模型不提供评分所需的单一原生格压力层证据。</p>
+        <button type="button" onClick={() => {
+          const target = new URL(window.location.href);
+          target.searchParams.set("model", "gfs");
+          window.location.assign(target.href);
+        }}>用 GFS 比较山峰</button>
+      </div> : null}
+      <div className="topic-short-workspace">
+        <div className="cloudsea-outlook-strip">{outlook}</div>
+        <details className="cloudsea-beta-banner forecast-method-note">
+          <summary>{model.toUpperCase()} 模型 · 条件指数，非实测概率</summary>
+          <p>
+          Beta · 条件指数综合 Open-Meteo {model.toUpperCase()} surface 天气与压力层数值模式剖面；云底/云顶、山顶相对层位和逆温均为模式推导，不是探空或现场仪器实测，也不是实拍样本校准的事件概率。
+          </p>
+        </details>
+        <main
+          className="cloudsea-body"
+          data-inspector-open={selectedSite ? "true" : "false"}
+        >
+          <div className="cloudsea-map-pane">
+            <CloudSeaMap
+              initialView={initialMapView}
+              rankedSites={rankedSites}
+              selectedSiteId={selectedSiteId}
+              pickedPoint={pickedPoint}
+              onBasemapReady={() => setBasemapReady(true)}
+              onMapReady={mapFocus.setMap}
+              levelColors={LEVEL_COLORS}
+              unknownMarkerColor={UNKNOWN_MARKER_COLOR}
+              onSelect={(id) => { setPickedPoint(null); setSelectedSiteId(id); }}
+              onPick={(point) => { setSelectedSiteId(null); setPickedPoint(point); }}
+            />
+            <BasemapPreview {...initialMapView} ready={basemapReady} />
 
-        </div>
-
-        <aside className="cloudsea-sidebar">
-          <div className="cloudsea-sidebar-header">
-            <h2>
-              {phase === "morning"
-                ? "晨间云海推荐榜"
-                : "傍晚云海推荐榜"}
-            </h2>
-            <span>
-              {range === 3 ? "三日最优" : dateLabel(primaryDate)} ·{" "}
-              ≥{scoreThreshold}分 {filteredRankedSites.length} 处名山
-            </span>
           </div>
-          <ScoreThresholdControl
-            value={scoreThreshold}
-            count={filteredRankedSites.length}
-            label="云海推荐门槛"
-            testId="cloudsea-score-threshold"
-            onChange={setScoreThreshold}
-          />
-          {visibleDataNotice ? (
-            <div
-              className="cloudsea-beta-banner cloudsea-evidence-status"
-              data-testid="cloudsea-evidence-status"
-              role="status"
-            >
-              数据状态 · {visibleDataNotice}
-            </div>
-          ) : null}
 
-          <div className="cloudsea-site-list">
-            {loading && rankedSites.length === 0 ? (
+          <aside className="cloudsea-sidebar">
+            <div className="cloudsea-sidebar-header">
+              <h2>
+                {phase === "morning"
+                  ? "晨间云海推荐榜"
+                  : "傍晚云海推荐榜"}
+              </h2>
+              <span>
+                {range === 3 ? "三日最优" : dateLabel(primaryDate)} ·{" "}
+                ≥{scoreThreshold}分 {filteredRankedSites.length} 处名山
+              </span>
+            </div>
+            <ScoreThresholdControl
+              value={scoreThreshold}
+              count={filteredRankedSites.length}
+              label="云海推荐门槛"
+              testId="cloudsea-score-threshold"
+              onChange={setScoreThreshold}
+            />
+            {visibleDataNotice ? (
               <div
-                style={{
-                  padding: "48px 16px",
-                  textAlign: "center",
-                  color: "var(--cs-muted)",
-                }}
+                className="cloudsea-beta-banner cloudsea-evidence-status"
+                data-testid="cloudsea-evidence-status"
+                role="status"
               >
-                <RefreshCw
-                  size={24}
-                  className="is-spinning"
-                  style={{ margin: "0 auto 12px", display: "block" }}
-                />
-                <p
+                数据状态 · {visibleDataNotice}
+              </div>
+            ) : null}
+
+            <div className="cloudsea-site-list">
+              {loading && rankedSites.length === 0 ? (
+                <div
                   style={{
-                    margin: "0 0 6px",
-                    fontSize: "14px",
-                    color: "var(--cs-text)",
-                    fontWeight: 600,
+                    padding: "48px 16px",
+                    textAlign: "center",
+                    color: "var(--cs-muted)",
                   }}
                 >
-                  正在分析 surface 水汽、低云与压力层垂直剖面...
-                </p>
-                <span style={{ fontSize: "12px", opacity: 0.8 }}>
-                  基于真实 Open-Meteo surface weather 与 pressure-level 模式数据计算条件指数
-                </span>
-              </div>
-            ) : !loading && rankedSites.length === 0 ? (
-              <div
-                style={{
-                  padding: "48px 16px",
-                  textAlign: "center",
-                  color: "var(--cs-muted)",
-                }}
-              >
-                <p style={{ margin: "0 0 12px", fontSize: "13px" }}>
-                  真实云海气象数据暂不可用，请点击重试
-                </p>
-                <button
-                  type="button"
-                  className="cloudsea-refresh"
-                  onClick={() => void fetchSnapshots(true)}
-                  style={{ margin: "0 auto" }}
+                  <RefreshCw
+                    size={24}
+                    className="is-spinning"
+                    style={{ margin: "0 auto 12px", display: "block" }}
+                  />
+                  <p
+                    style={{
+                      margin: "0 0 6px",
+                      fontSize: "14px",
+                      color: "var(--cs-text)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    正在分析 surface 水汽、低云与压力层垂直剖面...
+                  </p>
+                  <span style={{ fontSize: "12px", opacity: 0.8 }}>
+                    基于真实 Open-Meteo surface weather 与 pressure-level 模式数据计算条件指数
+                  </span>
+                </div>
+              ) : !loading && rankedSites.length === 0 ? (
+                <div
+                  style={{
+                    padding: "48px 16px",
+                    textAlign: "center",
+                    color: "var(--cs-muted)",
+                  }}
                 >
-                  <RefreshCw size={14} /> 重新获取数据
-                </button>
-              </div>
-            ) : !hasPublishedScore ? (
-              <div className="cloudsea-empty-no-score">
-                当前时段暂无可发布的云海条件指数
-              </div>
-            ) : filteredRankedSites.length === 0 ? (
-              <div className="cloudsea-empty-threshold">
-                暂无达到 ≥{scoreThreshold} 分的山峰
-              </div>
-            ) : (
-              filteredRankedSites.map(({ site, window: windowScore }) => {
-                const isSelected = site.id === selectedSiteId;
-                const level = markerLevelFor(
-                  windowScore.score,
-                  windowScore.conditionLevel,
-                );
-                const isUnknown = level === "unknown";
-                const scoreColor = isUnknown
-                  ? UNKNOWN_MARKER_COLOR
-                  : LEVEL_COLORS[level];
-                const badgeTone = positionBadgeTone(
-                  windowScore.cloudPosition,
-                );
-
-                return (
+                  <p style={{ margin: "0 0 12px", fontSize: "13px" }}>
+                    真实云海气象数据暂不可用，请点击重试
+                  </p>
                   <button
                     type="button"
-                    key={site.id}
-                    className={`cloudsea-card${isSelected ? " selected" : ""}`}
-                    onClick={() => handleSelectSite(site.id)}
+                    className="cloudsea-refresh"
+                    onClick={() => void fetchSnapshots(true)}
+                    disabled={cooling}
+                    style={{ margin: "0 auto" }}
                   >
-                    <div className="cloudsea-card-header">
-                      <div className="cloudsea-card-title">
-                        <span className="cloudsea-card-name">{site.name}</span>
-                        <span className="cloudsea-card-sub">
-                          {site.province} · 海拔 {site.altitude}m ·{" "}
-                          {site.viewpoint}
-                        </span>
-                      </div>
-                      <div className="cloudsea-card-score">
-                        <span
-                          className="cloudsea-score-badge"
-                          data-level={level}
-                          style={{ color: scoreColor }}
-                          title={isUnknown ? "窗口数据不足" : "窗口平均条件指数，不是发生概率"}
-                        >
-                          {windowScore.conditionLabel ?? "—"}
-                        </span>
-                        {isUnknown ? (
-                          <small className="cloudsea-score-state">数据不足</small>
-                        ) : <small className="cloudsea-score-state">窗口平均</small>}
-                        <span
-                          className={`cloudsea-pos-badge ${badgeTone}`}
-                        >
-                          {windowScore.positionLabel}
-                        </span>
-                      </div>
-                    </div>
-
-                    <CloudSeaWindowEvidence window={windowScore} />
-
-                    {windowScore.pressureStatus === "partial" ? (
-                      <span className="cloudsea-card-evidence">
-                        压力时次部分可用
-                      </span>
-                    ) : windowScore.pressureStatus === "unavailable" && windowScore.cloudPosition === "unknown" ? (
-                      <span className="cloudsea-card-evidence">
-                        垂直证据不足
-                      </span>
-                    ) : null}
+                    <RefreshCw size={14} /> 重新获取数据
                   </button>
-                );
-              })
-            )}
-          </div>
-          <details className="cloudsea-reference-details" data-testid="cloudsea-reference-details">
-            <summary>指数口径与色阶</summary>
-            <div className="cloudsea-legend">
-              <span className="cloudsea-legend-title">
-                云海条件指数色阶 · 点位插值
-              </span>
-              <div className="cloudsea-legend-bar">
-                {LEVEL_LABELS.map((item) => (
-                  <span
-                    key={item.level}
-                    className="cloudsea-legend-chip"
-                    style={{ backgroundColor: LEVEL_COLORS[item.level] }}
-                  >
-                    {item.range}
-                  </span>
-                ))}
-                <span
-                  className="cloudsea-legend-chip cloudsea-legend-unknown"
-                  style={{ backgroundColor: UNKNOWN_MARKER_COLOR }}
-                >
-                  数据不足
-                </span>
-              </div>
-              <p className="cloudsea-reference-note">
-                条件指数综合真实 surface 天气与 pressure-level 模式证据；云底、云顶和山顶关系不是探空或现场仪器实测，也不是实拍概率。缺失 pressure 不推断垂直层位。
-              </p>
+                </div>
+              ) : !hasPublishedScore ? (
+                <div className="cloudsea-empty-no-score">
+                  当前时段暂无可发布的云海条件指数
+                </div>
+              ) : filteredRankedSites.length === 0 ? (
+                <div className="cloudsea-empty-threshold">
+                  暂无达到 ≥{scoreThreshold} 分的山峰
+                </div>
+              ) : (
+                filteredRankedSites.map(({ site, window: windowScore }) => {
+                  const isSelected = site.id === selectedSiteId;
+                  const level = markerLevelFor(
+                    windowScore.score,
+                    windowScore.conditionLevel,
+                  );
+                  const isUnknown = level === "unknown";
+                  const scoreColor = isUnknown
+                    ? UNKNOWN_MARKER_COLOR
+                    : LEVEL_COLORS[level];
+                  const badgeTone = positionBadgeTone(
+                    windowScore.cloudPosition,
+                  );
+
+                  return (
+                    <button
+                      type="button"
+                      key={site.id}
+                      className={`cloudsea-card${isSelected ? " selected" : ""}`}
+                      onClick={() => handleSelectSite(site.id)}
+                    >
+                      <div className="cloudsea-card-header">
+                        <div className="cloudsea-card-title">
+                          <span className="cloudsea-card-name">{site.name}</span>
+                          <span className="cloudsea-card-sub">
+                            {site.province} · 海拔 {site.altitude}m ·{" "}
+                            {site.viewpoint}
+                          </span>
+                        </div>
+                        <div className="cloudsea-card-score">
+                          <span
+                            className="cloudsea-score-badge"
+                            data-level={level}
+                            style={{ color: scoreColor }}
+                            title={isUnknown ? "窗口数据不足" : "窗口平均条件指数，不是发生概率"}
+                          >
+                            {windowScore.conditionLabel ?? "—"}
+                          </span>
+                          {isUnknown ? (
+                            <small className="cloudsea-score-state">数据不足</small>
+                          ) : <small className="cloudsea-score-state">窗口平均</small>}
+                          <span
+                            className={`cloudsea-pos-badge ${badgeTone}`}
+                          >
+                            {windowScore.positionLabel}
+                          </span>
+                        </div>
+                      </div>
+
+                      <CloudSeaWindowEvidence window={windowScore} />
+
+                      {windowScore.pressureStatus === "partial" ? (
+                        <span className="cloudsea-card-evidence">
+                          压力时次部分可用
+                        </span>
+                      ) : windowScore.pressureStatus === "unavailable" && windowScore.cloudPosition === "unknown" ? (
+                        <span className="cloudsea-card-evidence">
+                          垂直证据不足
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })
+              )}
             </div>
-          </details>
-        </aside>
+            <details className="cloudsea-reference-details" data-testid="cloudsea-reference-details">
+              <summary>指数口径与色阶</summary>
+              <div className="cloudsea-legend">
+                <span className="cloudsea-legend-title">
+                  云海条件指数色阶 · 点位插值
+                </span>
+                <div className="cloudsea-legend-bar">
+                  {LEVEL_LABELS.map((item) => (
+                    <span
+                      key={item.level}
+                      className="cloudsea-legend-chip"
+                      style={{ backgroundColor: LEVEL_COLORS[item.level] }}
+                    >
+                      {item.range}
+                    </span>
+                  ))}
+                  <span
+                    className="cloudsea-legend-chip cloudsea-legend-unknown"
+                    style={{ backgroundColor: UNKNOWN_MARKER_COLOR }}
+                  >
+                    数据不足
+                  </span>
+                </div>
+                <p className="cloudsea-reference-note">
+                  条件指数综合真实 surface 天气与 pressure-level 模式证据；云底、云顶和山顶关系不是探空或现场仪器实测，也不是实拍概率。缺失 pressure 不推断垂直层位。
+                </p>
+              </div>
+            </details>
+          </aside>
 
-        <MobileDataSheet
-          title={selectedRanked?.site.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
-          conclusion={mobileConclusion}
-          bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : dateLabel(primaryDate)}`}
-          status={visibleDataNotice}
-          previewStatus={previewStatus}
-          collapseToPeek
-        >{(level) => <>
-          {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近云海目录山峰">
-            <p>所点坐标只用于找附近山峰；下列指数属于目录点位，不代表该坐标的预测。</p>
-            {nearby.map(({ site, distanceKm }) => {
-              const forecast = rankedSites.find((entry) => entry.site.id === site.id);
-              return <button key={site.id} type="button" onClick={() => forecast ? handleSelectSite(site.id) : mapFocus.flyTo([site.latitude, site.longitude], 8)}>
-                <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.conditionLabel ?? "数据不足"}</span>
-              </button>;
-            })}
-          </section> : null}
-          {selectedWindow ? <CloudSeaWindowEvidence window={selectedWindow} /> : null}
-          {selectedRanked && selectedWindow ? <div className="mobile-key-metrics">
-            <span>最佳层位 <strong>{selectedWindow.positionLabel}</strong></span>
-            <span>最佳时刻 <strong>{selectedWindow.peakTime ?? "—"}</strong></span>
-            <span>湿度均值 <strong>{selectedWindow.humidity != null ? `${selectedWindow.humidity}%` : "—"}</strong></span>
-            <span>风速均值 <strong>{selectedWindow.windSpeed != null ? `${selectedWindow.windSpeed}m/s` : "—"}</strong></span>
-          </div> : null}
-          {level === "full" && selectedRanked && selectedWindow ? <CloudSeaSiteDetail site={selectedRanked.site} window={selectedWindow} phase={phase} dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey} onClose={() => setSelectedSiteId(null)} /> : null}
-          {level === "full" ? <details className="mobile-sheet-explainer">
-            <summary>数据口径与地图色阶</summary>
-            <p>条件指数为窗口平均，不是发生概率；最佳时次分单列。云底、云顶和逆温由 {model.toUpperCase()} 压力层模式推导，不是现场实测。地图色面是目录点位指数插值，缺失数据不推断分数。</p>
-            <p>{LEVEL_LABELS.map((entry) => entry.range).join(" · ")} · 数据不足</p>
-          </details> : null}
-          {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="云海山峰排行">
-            <h3>{phase === "morning" ? "晨间" : "傍晚"}云海 · {range === 3 ? `三日最优 ${dateLabel(primaryDate)}—${dateLabel(activeDates[2])}` : dateLabel(primaryDate)}</h3>
-            <ScoreThresholdControl value={scoreThreshold} count={filteredRankedSites.length}
-              label="云海推荐门槛" testId="cloudsea-score-threshold" onChange={setScoreThreshold} />
-            {(level === "full" ? filteredRankedSites : filteredRankedSites.slice(0, 5)).map(({ site, window, dateKey }) => <button key={site.id} type="button" onClick={() => handleSelectSite(site.id)}>
-              <span>{site.name}</span><strong>{range === 3 ? `${dateLabel(dateKey)} · ` : ""}{window.conditionLabel ?? "数据不足"}</strong>
-            </button>)}
-            {!filteredRankedSites.length ? <p>{mobileRankingEmptyMessage}</p> : null}
-          </div> : null}
-        </>}</MobileDataSheet>
+          <MobileDataSheet
+            title={selectedRanked?.site.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
+            conclusion={mobileConclusion}
+            bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : dateLabel(primaryDate)}`}
+            status={visibleDataNotice}
+            previewStatus={previewStatus}
+            selectionKey={outlookIntent ? "outlook-" + outlookIntent : null}
+            collapseToPeek
+          >{(level) => <>
+            {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近云海目录山峰">
+              <p>所点坐标只用于找附近山峰；下列指数属于目录点位，不代表该坐标的预测。</p>
+              {nearby.map(({ site, distanceKm }) => {
+                const forecast = rankedSites.find((entry) => entry.site.id === site.id);
+                return <button key={site.id} type="button" onClick={() => forecast ? handleSelectSite(site.id) : mapFocus.flyTo([site.latitude, site.longitude], 8)}>
+                  <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.conditionLabel ?? "数据不足"}</span>
+                </button>;
+              })}
+            </section> : null}
+            {selectedWindow ? <CloudSeaWindowEvidence window={selectedWindow} /> : null}
+            {selectedRanked && selectedWindow ? <div className="mobile-key-metrics">
+              <span>最佳层位 <strong>{selectedWindow.positionLabel}</strong></span>
+              <span>最佳时刻 <strong>{selectedWindow.peakTime ?? "—"}</strong></span>
+              <span>湿度均值 <strong>{selectedWindow.humidity != null ? `${selectedWindow.humidity}%` : "—"}</strong></span>
+              <span>风速均值 <strong>{selectedWindow.windSpeed != null ? `${selectedWindow.windSpeed}m/s` : "—"}</strong></span>
+            </div> : null}
+            {level === "full" && selectedRanked && selectedWindow ? <CloudSeaSiteDetail site={selectedRanked.site} window={selectedWindow} phase={phase} dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey} onClose={() => setSelectedSiteId(null)} /> : null}
+            {level === "full" ? <details className="mobile-sheet-explainer">
+              <summary>数据口径与地图色阶</summary>
+              <p>条件指数为窗口平均，不是发生概率；最佳时次分单列。云底、云顶和逆温由 {model.toUpperCase()} 压力层模式推导，不是现场实测。地图色面是目录点位指数插值，缺失数据不推断分数。</p>
+              <p>{LEVEL_LABELS.map((entry) => entry.range).join(" · ")} · 数据不足</p>
+            </details> : null}
+            {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="云海山峰排行">
+              <h3>{phase === "morning" ? "晨间" : "傍晚"}云海 · {range === 3 ? `三日最优 ${dateLabel(primaryDate)}—${dateLabel(activeDates[2])}` : dateLabel(primaryDate)}</h3>
+              <ScoreThresholdControl value={scoreThreshold} count={filteredRankedSites.length}
+                label="云海推荐门槛" testId="cloudsea-score-threshold" onChange={setScoreThreshold} />
+              {(level === "full" ? filteredRankedSites : filteredRankedSites.slice(0, 5)).map(({ site, window, dateKey }) => <button key={site.id} type="button" onClick={() => handleSelectSite(site.id)}>
+                <span>{site.name}</span><strong>{range === 3 ? `${dateLabel(dateKey)} · ` : ""}{window.conditionLabel ?? "数据不足"}</strong>
+              </button>)}
+              {!filteredRankedSites.length ? <p>{mobileRankingEmptyMessage}</p> : null}
+            </div> : null}
+          </>}</MobileDataSheet>
 
-        {selectedRanked && !mobile ? (
-          <ResponsiveTopicDetail
-            label={`${selectedRanked.site.name}云海摄影详情`}
-            className="cloudsea-detail-layer"
-            onClose={() => setSelectedSiteId(null)}
-          >
-            <CloudSeaSiteDetail
-              site={selectedRanked.site}
-              window={selectedWindow ?? selectedRanked.window}
-              phase={phase}
-              dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey}
+          {selectedRanked && !mobile ? (
+            <ResponsiveTopicDetail
+              label={`${selectedRanked.site.name}云海摄影详情`}
+              className="cloudsea-detail-layer"
               onClose={() => setSelectedSiteId(null)}
-            />
-          </ResponsiveTopicDetail>
-        ) : selectedSite && !mobile ? <aside className="cloudsea-site-detail cloudsea-detail-pending" aria-label={`${selectedSite.name}云海摄影详情`}>
-          <button type="button" data-detail-close onClick={() => setSelectedSiteId(null)}>关闭详情</button>
-          <h2>{selectedSite.name}</h2>
-          <p role="status">{loading ? "正在读取该点位云海快照，条件指数尚未确认。" : "该点位暂无可用云海快照，条件指数未知。"}</p>
-        </aside> : null}
-      </main>
+            >
+              <CloudSeaSiteDetail
+                site={selectedRanked.site}
+                window={selectedWindow ?? selectedRanked.window}
+                phase={phase}
+                dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey}
+                onClose={() => setSelectedSiteId(null)}
+              />
+            </ResponsiveTopicDetail>
+          ) : selectedSite && !mobile ? <aside className="cloudsea-site-detail cloudsea-detail-pending" aria-label={`${selectedSite.name}云海摄影详情`}>
+            <button type="button" data-detail-close onClick={() => setSelectedSiteId(null)}>关闭详情</button>
+            <h2>{selectedSite.name}</h2>
+            <p role="status">{loading ? "正在读取该点位云海快照，条件指数尚未确认。" : "该点位暂无可用云海快照，条件指数未知。"}</p>
+          </aside> : null}
+        </main>
+      </div>
       <SnapshotSourceDisclosure snapshot={selectedContext?.snapshot ?? snapshots[primaryDate]} siteId={selectedSiteId} />
     </div>
   );

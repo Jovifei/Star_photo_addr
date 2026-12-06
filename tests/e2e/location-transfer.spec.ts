@@ -1,4 +1,5 @@
 import { expect, test } from "./offline-test.js";
+import { replyToColdTopicCache } from "./cold-topic-cache.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 
 for (const view of ["", "view=light-pollution&panel=sites&"]) {
@@ -156,7 +157,7 @@ test("an unsupported incoming date remains in peer links until a topic date is e
   await page.goto("/fireglow?contextVersion=2&lat=31.2&lng=121.5&name=自定义点位&night=2030-01-02");
   await expect(page.getByRole("link", { name: /^云海/ })).toHaveAttribute("href", /night=2030-01-02/);
   await expect(page.getByText(/跨入口保留原日期/)).toBeVisible();
-  await page.getByRole("button", { name: /明日/ }).click();
+  await page.getByRole("group", { name: "预测日期" }).getByRole("button", { name: /明日/ }).click();
   await expect(page.getByRole("link", { name: /^云海/ })).not.toHaveAttribute("href", /night=2030-01-02/);
   await expect(page.getByText(/跨入口保留原日期/)).toHaveCount(0);
 });
@@ -219,6 +220,8 @@ test("browser Back retains the observation layer changed before entering a topic
 test("cloudsea stops retries and later dates on provider cooldown", async ({ page }, testInfo) => {
   let calls = 0;
   await page.route("**/api/cloudsea/snapshot**", route => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     calls += 1;
     return route.fulfill({ status: 429, headers: { "Retry-After": "600" }, json: { error: "fixture provider cooldown" } });
   });
