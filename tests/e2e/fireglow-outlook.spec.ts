@@ -38,7 +38,12 @@ async function installOutlook(page: Page, scenario: Scenario) {
     return route.fulfill({ json: {
       date, model, generatedAt: now.toISOString(), source: "outlook test", stale: false,
       sites: Object.fromEntries(points.map(([site, score]) => [
-        site.id, { morning: { score, peakTime: "06:34" }, evening: { score, peakTime: "18:30" } },
+        site.id, {
+          morning: date === after && site.id === second.id ? { score: null, peakTime: null }
+            : date === tomorrow && site.id === first.id ? { status: "scored", score: 0, peakTime: null }
+            : { score: score - 10, peakTime: "06:34" },
+          evening: { score, meanScore: site.id === first.id ? score - 20 : undefined, peakTime: "18:30" },
+        },
       ])),
       provenance: { version: 1, sourcesBySite: Object.fromEntries(points.map(([site]) => [site.id, [source]])) },
       sourceQuality: {
@@ -76,6 +81,45 @@ test("火烧云每日首位包含独有点位，共同点位最高分差有独�
     url.searchParams.get("date") === tomorrow && !url.searchParams.has("cache_only"))).toBe(true);
   expect(requests.some((url) => url.searchParams.has("refresh"))).toBe(false);
 });
+
+test("火烧云日期前两名与同目录点位双日比较独立，点选保留晨昏和详情日期", async ({ page }) => {
+  const { outlook, tomorrowButton, afterButton, after, requests } = await installOutlook(page, "partial");
+  const table = outlook.getByRole("table", { name: "同一地点两日对比" });
+  await expect(tomorrowButton).toContainText(tomorrowOnly.name);
+  await expect(tomorrowButton).toContainText(second.name);
+  await expect(tomorrowButton).not.toContainText(first.name);
+  await expect(afterButton).toContainText(afterOnly.name);
+  await expect(afterButton).toContainText(first.name);
+  await expect(afterButton).not.toContainText(second.name);
+  await expect(table.getByRole("rowheader", { name: first.name, exact: true })).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: second.name, exact: true })).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: tomorrowOnly.name, exact: true })).toHaveCount(0);
+  await expect(table.getByRole("rowheader", { name: afterOnly.name, exact: true })).toHaveCount(0);
+
+  const firstCells = table.getByRole("row").filter({ has: page.getByRole("rowheader", { name: first.name, exact: true }) }).getByRole("cell");
+  const secondCells = table.getByRole("row").filter({ has: page.getByRole("rowheader", { name: second.name, exact: true }) }).getByRole("cell");
+  await expect(firstCells.nth(0)).toContainText(/峰值分 88 分.*最佳时刻 18:30/);
+  await expect(firstCells.nth(1)).toContainText(/峰值分 96 分.*最佳时刻 18:30/);
+  await expect(firstCells.nth(0)).toContainText("窗口均分 68 分");
+  await expect(secondCells.nth(0)).toContainText("窗口均分 —");
+  const requestCount = requests.length;
+  await outlook.getByRole("combobox", { name: "第 1 个对照地点" }).selectOption(second.id);
+  await page.getByRole("group", { name: "晨昏窗口" }).getByRole("button", { name: /朝霞/ }).click();
+  await expect(secondCells.nth(1)).toContainText("当前时段无有效评分");
+  await expect(secondCells.nth(1)).not.toContainText(/\d+ 分/);
+  await expect(firstCells.nth(0)).toContainText(/峰值分 0 分.*最佳时刻 —/);
+  await expect(firstCells.nth(1)).toContainText(/峰值分 86 分.*最佳时刻 06:34/);
+  expect(requests).toHaveLength(requestCount);
+
+  await firstCells.nth(1).getByRole("button").click();
+  await expect(page.getByRole("group", { name: "预测日期" }).getByRole("button", { name: /后日/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("group", { name: "晨昏窗口" }).getByRole("button", { name: /朝霞/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(new RegExp("night=" + after + "(?:&|$)"));
+  await expect(page).toHaveURL(new RegExp("sourceId=" + first.id + "(?:&|$)"));
+});
+
 
 test("火烧云明日同分时明确呈现并列首位", async ({ page }) => {
   const { outlook, tomorrowButton } = await installOutlook(page, "tie");
