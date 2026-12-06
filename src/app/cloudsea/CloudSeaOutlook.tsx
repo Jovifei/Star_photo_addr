@@ -1,3 +1,4 @@
+import { useState } from "react";
 
 import {
   hasCompleteCloudSeaCoverage,
@@ -8,7 +9,9 @@ import {
 import { CLOUD_SEA_SITES } from "@/lib/cloudseaSites";
 import { dataAgeMs } from "@/lib/forecastIntegrity";
 import { formatCompactCalendarDate } from "@/lib/nighttime";
+import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import { snapshotSourceAgeMs } from "@/lib/snapshotProvenance";
+import { useStore } from "@/lib/store";
 
 export type OutlookOffset = 1 | 2;
 export const CLOUD_SEA_OUTLOOK_DAYS = [
@@ -60,7 +63,7 @@ function summarizeDay(
     const sources = sourcesBySite[site.id];
     return window.score != null && Number.isFinite(window.score) && sources?.length && sources.every(recognizedSource);
   }).sort((a, b) => b.window.score! - a.window.score!);
-  const eligible = scored.filter(({ window }) => window.score! >= threshold);
+  const eligible = filterByScoreThreshold(scored, threshold, ({ window }) => window.score);
   const tied = eligible.filter(({ window }) => window.score === eligible[0]?.window.score).length;
   const peaks = eligible.slice(0, 2);
   const facts = entries.filter(({ window }) => window.score == null && hasWeather(window)).slice(0, 2 - peaks.length);
@@ -79,8 +82,28 @@ function summarizeDay(
     : snapshot.stale ? "旧数据"
     : complete ? "覆盖完整"
     : "部分覆盖";
-  return { status, peaks, tied, facts, scoreCount: knownSource ? scored.length : null, total, pressure, surface, collectedAt,
+  return { status, peaks, tied, facts, scored, eligible, scoreCount: knownSource ? scored.length : null, total, pressure, surface, collectedAt,
     reference: !knownSource || snapshot.stale || Boolean(fallbackNotice), fallbackNotice };
+}
+
+type SummarizedDay = OutlookDay & { summary: ReturnType<typeof summarizeDay> | null };
+
+function comparisonMessage(day: SummarizedDay, siteId: string, phase: "morning" | "evening", threshold: number) {
+  if (day.snapshot === undefined) return "读取中";
+  if (day.snapshot === null) return "暂无该日快照";
+  if (!day.summary) return "日期或模型不符";
+  if (day.summary.reference) return day.summary.status === "旧数据" ? "旧数据，仅供参考" : "来源待核";
+  if (day.summary.scored.some(({ site }) => site.id === siteId)) return "低于 " + threshold + " 分门槛";
+  const score = day.snapshot.sites[siteId]?.[phase]?.score;
+  return Number.isFinite(score) ? "该山峰来源待核" : "该时段无有效评分";
+}
+
+function WindowMetrics({ window }: { window: CloudSeaWindowScore }) {
+  return <small className="cloudsea-outlook-metrics">
+    <span>窗口均分 {window.score}/100</span>
+    {Number.isFinite(window.peakScore) ? <span>峰值 {window.peakScore}/100</span> : null}
+    <span>最佳时刻 {window.peakTime ?? "—"}</span>
+  </small>;
 }
 
 export default function CloudSeaOutlook({
@@ -96,6 +119,24 @@ export default function CloudSeaOutlook({
   onSite: (offset: OutlookOffset, id: string) => void;
   onRetry?: () => void;
 }) {
+  const { state: { candidates } } = useStore();
+  const [selection, setSelection] = useState<[string, string]>(["", ""]);
+  const summaries = days.map((day) => ({
+    ...day,
+    summary: day.snapshot?.date === day.date && day.snapshot.model === model
+      ? summarizeDay(day.snapshot, phase, threshold) : null,
+  }));
+  const ready = summaries.length === 2 && summaries.every((day) => day.summary && !day.summary.reference);
+  const commonSites = ready ? (summaries[0].summary?.eligible ?? [])
+    .filter(({ site }) => summaries[1].summary?.eligible.some((entry) => entry.site.id === site.id))
+    .map(({ site }) => site) : [];
+  const candidateIds = new Set(candidates.map(({ id }) => id));
+  const available = commonSites.filter(({ id }) => !selection.includes(id));
+  const defaults = [...available.filter(({ id }) => candidateIds.has(id)), ...available.filter(({ id }) => !candidateIds.has(id))];
+  const comparisonSites = selection.map((id, index) => id
+    ? CLOUD_SEA_SITES.find((site) => site.id === id)
+    : defaults[index === 1 && !selection[0] ? 1 : 0]);
+
   return (
     <section className="cloudsea-outlook" aria-label="明后日云海山峰">
       <div className="cloudsea-outlook-heading">
@@ -108,14 +149,13 @@ export default function CloudSeaOutlook({
         ) : null}
       </div>
       <div className="cloudsea-outlook-days">
-        {days.map(({ offset, label, date, snapshot }) => {
-          const summary = snapshot ? summarizeDay(snapshot, phase, threshold) : null;
+        {summaries.map(({ offset, label, date, snapshot, summary }) => {
           return (
             <article key={date} className="cloudsea-outlook-day">
               <button type="button" onClick={() => onDate(offset)} aria-pressed={range === offset}
                 aria-label={label + "排行"} className="cloudsea-outlook-date">
                 <strong>{label} <small>{formatCompactCalendarDate(date)}</small></strong>
-                <span>{summary?.status ?? (snapshot === undefined ? "读取中" : "暂无快照")}　›</span>
+                <span>{summary?.status ?? (snapshot === undefined ? "读取中" : snapshot === null ? "暂无快照" : "日期或模型不符")}　›</span>
               </button>
               {summary ? <>
                 <p className="cloudsea-outlook-meta">有效评分 {summary.scoreCount ?? "—"}/{summary.total}
@@ -131,7 +171,7 @@ export default function CloudSeaOutlook({
                     <li key={site.id}>
                       <button type="button" onClick={() => onSite(offset, site.id)} aria-label={label + " " + site.name + "证据"}>
                         <span>{site.name}</span>
-                        <small>{window.peakTime ?? "时刻—"} · {window.score}/100</small>
+                        <WindowMetrics window={window} />
                       </button>
                     </li>
                   ))}
@@ -155,6 +195,61 @@ export default function CloudSeaOutlook({
             </article>
           );
         })}
+      </div>
+      <div className="cloudsea-outlook-comparison">
+        <div className="cloudsea-outlook-comparison-heading">
+          <h3>同一山峰两日对比</h3>
+          <span aria-live="polite">{ready ? "有效共同山峰 " + commonSites.length + " 座" : "有效共同山峰待核"}</span>
+        </div>
+        {comparisonSites.some(Boolean) ? <>
+          <div className="cloudsea-outlook-selection">
+            {selection.map((id, index) => {
+              const other = comparisonSites[1 - index]?.id;
+              const options = commonSites.filter((site) => site.id !== other);
+              const selected = comparisonSites[index];
+              return (
+                <label key={index}>
+                  <span>第 {index + 1} 座对照山峰</span>
+                  <select value={id} onChange={(event) => {
+                    const next = event.currentTarget.value;
+                    setSelection(index === 0 ? [next, selection[1]] : [selection[0], next]);
+                  }}>
+                    <option value="">{id || !selected ? "自动选取" : "自动 · " + selected.name}</option>
+                    {id && selected && !options.some((site) => site.id === id) ? <option value={id}>{selected.name}</option> : null}
+                    {options.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+                  </select>
+                </label>
+              );
+            })}
+          </div>
+          <table className="cloudsea-outlook-table" aria-label="同一山峰两日对比">
+            <thead>
+              <tr>
+                <th scope="col">山峰</th>
+                {summaries.map(({ date, label }) => <th key={date} scope="col">{label} {formatCompactCalendarDate(date)}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {comparisonSites.map((site) => site ? (
+                <tr key={site.id}>
+                  <th scope="row">{site.name}</th>
+                  {summaries.map((day) => {
+                    const entry = !day.summary?.reference && day.summary?.eligible.find(({ site: ranked }) => ranked.id === site.id);
+                    return <td key={day.date}>{entry ? (
+                      <button type="button" onClick={() => onSite(day.offset, site.id)}>
+                        <WindowMetrics window={entry.window} />
+                      </button>
+                    ) : <span className="cloudsea-outlook-no-value">— {comparisonMessage(day, site.id, phase, threshold)}</span>}</td>;
+                  })}
+                </tr>
+              ) : null)}
+            </tbody>
+          </table>
+        </> : <p className="cloudsea-outlook-empty">
+          {summaries.some(({ snapshot }) => snapshot === undefined)
+            ? "等待两日预报"
+            : ready ? "两日暂无同时达到门槛的山峰" : "两日需要同一模型、同一时段的可用预报"}
+        </p>}
       </div>
     </section>
   );

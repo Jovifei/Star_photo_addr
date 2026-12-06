@@ -92,6 +92,109 @@ test("云海首屏先读当前日，然后按顺序逐日呈现冷读结果", as
   await expect(evidence).toBeVisible();
 });
 
+test("云海用同一目录山峰对照两日窗口，保留零分与明确的时间和峰值", async ({ page }) => {
+  const now = new Date();
+  const { today, tomorrow, after } = calendar(now);
+  await page.clock.setFixedTime(now);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const third = CLOUD_SEA_SITES[2];
+  const fourth = CLOUD_SEA_SITES[3];
+  const requests: string[] = [];
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const date = params.get("date")!;
+    requests.push(date);
+    if (params.get("cache_only") === "1") {
+      return route.fulfill({ status: 429, json: { error: "cache-only-miss" } });
+    }
+    const data = snapshot(date, now, { scoreCount: 4 });
+    if (date === tomorrow) {
+      Object.assign(data.sites[first.id].morning, { score: 82, peakScore: 97, peakTime: "07:00" });
+      Object.assign(data.sites[second.id].morning, { score: 0, peakScore: 0, peakTime: "08:00" });
+      Object.assign(data.sites[third.id].morning, { score: 96, peakScore: 99 });
+      Object.assign(data.sites[fourth.id].morning, { score: null, peakScore: null });
+      Object.assign(data.sites[second.id].evening, { score: null, peakScore: null, peakTime: null });
+    } else if (date === after) {
+      Object.assign(data.sites[first.id].morning, { score: 60, peakScore: 86, peakTime: "05:00" });
+      Object.assign(data.sites[second.id].morning, { score: 80, peakScore: 90, peakTime: "08:00" });
+      Object.assign(data.sites[third.id].morning, { score: null, peakScore: null });
+      Object.assign(data.sites[fourth.id].morning, { score: 98, peakScore: 99 });
+    }
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/cloudsea?phase=morning");
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  const table = outlook.getByRole("table", { name: "同一山峰两日对比" });
+  await expect(outlook.getByRole("button", { name: "明日 " + third.name + "证据" })).toBeVisible();
+  await expect(outlook.getByRole("button", { name: "后日 " + fourth.name + "证据" })).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: first.name })).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: second.name })).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: third.name })).toHaveCount(0);
+  await expect(outlook.getByText("有效共同山峰 2 座")).toBeVisible();
+  const firstDayCells = table.getByRole("row", { name: new RegExp(first.name) }).getByRole("cell");
+  await expect(firstDayCells.nth(0)).toContainText(/窗口均分 82\/100.*峰值 97\/100.*最佳时刻 07:00/);
+  await expect(firstDayCells.nth(1)).toContainText(/窗口均分 60\/100.*峰值 86\/100.*最佳时刻 05:00/);
+  const zero = table.getByRole("row", { name: new RegExp(second.name) }).getByRole("cell").nth(0);
+  await expect(zero).toContainText(/窗口均分 0\/100.*峰值 0\/100/);
+  const firstDailyLink = outlook.getByRole("button", { name: "明日 " + first.name + "证据" });
+  await expect(firstDailyLink).toContainText("窗口均分 82/100");
+  const reducedSeconds = await firstDailyLink.evaluate((element) =>
+    Math.max(...getComputedStyle(element).transitionDuration.split(",").map(Number.parseFloat)));
+  expect(reducedSeconds).toBeLessThanOrEqual(0.00001);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(firstDailyLink).toHaveCSS("transition-duration", "0.15s, 0.15s");
+
+  const establishedRequests = [...requests].sort();
+  await outlook.getByRole("combobox", { name: "第 2 座对照山峰" }).selectOption(second.id);
+  await page.getByRole("button", { name: "傍晚云海" }).click();
+  await expect(zero).toContainText("该时段无有效评分");
+  await expect(zero).not.toContainText("/100");
+  await expect(table.getByRole("rowheader", { name: second.name })).toBeVisible();
+  await expect(outlook.getByText("有效共同山峰 3 座")).toBeVisible();
+  expect([...requests].sort()).toEqual(establishedRequests);
+  expect(new Set(requests)).toEqual(new Set([today, tomorrow, after]));
+
+  await firstDayCells.nth(1).getByRole("button").click();
+  await expect(page.getByRole("group", { name: "预报日期选择" }).getByRole("button", { name: /后日/ }))
+    .toHaveAttribute("aria-pressed", "true");
+});
+
+
+test("云海已选对照山峰保留原位，过期日期留空且不触发新请求", async ({ page }) => {
+  const now = new Date();
+  const { after } = calendar(now);
+  const almostOld = new Date(now.getTime() - 26 * 60_000);
+  await page.clock.install({ time: now });
+  const requests: string[] = [];
+  await page.route("**/api/cloudsea/snapshot**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const date = params.get("date")!;
+    requests.push(date);
+    if (params.get("cache_only") === "1") {
+      return route.fulfill({ status: 429, json: { error: "cache-only-miss" } });
+    }
+    return route.fulfill({ json: snapshot(date, date === after ? almostOld : now) });
+  });
+  await page.goto("/cloudsea?phase=morning");
+  const outlook = page.getByRole("region", { name: "明后日云海山峰" });
+  const table = outlook.getByRole("table", { name: "同一山峰两日对比" });
+  await expect(outlook.getByText("有效共同山峰 2 座")).toBeVisible();
+  await outlook.getByRole("combobox", { name: "第 1 座对照山峰" }).selectOption(first.id);
+  const afterCell = table.getByRole("row", { name: new RegExp(first.name) }).getByRole("cell").nth(1);
+  await expect(afterCell).toContainText("窗口均分 80/100");
+  const establishedRequests = [...requests].sort();
+
+  await page.clock.fastForward(5 * 60_000);
+  await expect(outlook.getByRole("button", { name: "后日排行" })).toContainText("旧数据");
+  await expect(outlook.getByText("有效共同山峰待核")).toBeVisible();
+  await expect(table.getByRole("rowheader", { name: first.name })).toBeVisible();
+  await expect(afterCell).toContainText("旧数据，仅供参考");
+  await expect(afterCell).not.toContainText("/100");
+  await expect(table.getByRole("row", { name: new RegExp(first.name) }).getByRole("cell").nth(0)).toContainText("窗口均分 80/100");
+  expect([...requests].sort()).toEqual(establishedRequests);
+});
+
+
 test("云海旧证据、缺压层及真实供应商冷却分别呈现", async ({ page }) => {
   const now = new Date();
   const { tomorrow, after } = calendar(now);

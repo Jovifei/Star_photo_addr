@@ -797,7 +797,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           window.location.assign(target.href);
         }}>用 GFS 比较山峰</button>
       </div> : null}
-      <div className="cloudsea-outlook-mobile">{outlook}</div>
+      <div className="cloudsea-outlook-strip">{outlook}</div>
       <details className="cloudsea-beta-banner forecast-method-note">
         <summary>{model.toUpperCase()} 模型 · 条件指数，非实测概率</summary>
         <p>
@@ -827,7 +827,6 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         </div>
 
         <aside className="cloudsea-sidebar">
-          {outlook}
           <div className="cloudsea-sidebar-header">
             <h2>
               {phase === "morning"
