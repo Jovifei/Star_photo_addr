@@ -1,16 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 const OPEN_METEO_MAX_CONCURRENCY = 2;
 const OPEN_METEO_QUEUE_LIMIT = 64;
 const OPEN_METEO_QUEUE_WAIT_MS = 10_000;
+const OPEN_METEO_MONTH_LIMIT = 2_400_000;
 const OPEN_METEO_WINDOWS = [
   { label: "minute", ms: 60_000, limit: 4800 },
   { label: "hour", ms: 60 * 60_000, limit: 40000 },
   { label: "day", ms: 24 * 60 * 60_000, limit: 70000 },
 ] as const;
 
-type OpenMeteoLimitSource = "upstream-429" | "provider-cooldown" | "local-budget" | "local-queue";
+type OpenMeteoLimitSource = "upstream-429" | "provider-cooldown" | "local-budget" | "local-queue" | "local-storage";
 type OpenMeteoRequest = {
   locations: number;
   fields: number;
@@ -38,6 +40,9 @@ function newOpenMeteoPool() {
     dispatched: [] as Array<{ at: number; weight: number }>,
     month: "",
     monthWeight: 0,
+    ledgerInitialized: false,
+    ledgerInvalid: false,
+    lastLedgerAt: 0,
   };
 }
 
@@ -48,6 +53,64 @@ const processPools = globalThis as typeof globalThis & {
 };
 const openMeteoPool = process.env.NODE_ENV === "test" ? newOpenMeteoPool()
   : (processPools[poolKey] ??= newOpenMeteoPool());
+
+const ledgerFile = path.join(process.env.OBSERVING_SNAPSHOT_DIR || path.join(process.cwd(), "data", "snapshots"), "weather-quota-ledger-v1.json");
+const ledgerEnabled = process.env.NODE_ENV !== "test" || process.env.FINDER_ENABLE_DISK_CACHE === "1";
+
+function shanghaiMonth(now: number): string {
+  return new Date(now + 8 * 60 * 60_000).toISOString().slice(0, 7);
+}
+
+function nextShanghaiMonth(now: number): number {
+  const shifted = new Date(now + 8 * 60 * 60_000);
+  return Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, 1) - 8 * 60 * 60_000;
+}
+
+if (ledgerEnabled && !openMeteoPool.ledgerInitialized) {
+  openMeteoPool.ledgerInitialized = true;
+  try {
+    const now = Date.now();
+    const value = JSON.parse(fs.readFileSync(ledgerFile, "utf8")) as {
+      version?: unknown; updatedAt?: unknown; month?: unknown; monthWeight?: unknown;
+      dispatched?: Array<{ at?: unknown; weight?: unknown }>;
+    };
+    const currentMonth = shanghaiMonth(now);
+    if (value.version !== 1 || !Number.isSafeInteger(value.updatedAt) || Number(value.updatedAt) < 0 || Number(value.updatedAt) > now ||
+      typeof value.month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value.month) || value.month > currentMonth ||
+      shanghaiMonth(Number(value.updatedAt)) !== value.month ||
+      !Number.isSafeInteger(value.monthWeight) || Number(value.monthWeight) < 0 || !Array.isArray(value.dispatched) ||
+      value.dispatched.some((entry, index) => !entry || !Number.isSafeInteger(entry.at) || Number(entry.at) < 0 ||
+        Number(entry.at) > Number(value.updatedAt) || shanghaiMonth(Number(entry.at)) > value.month! ||
+        !Number.isSafeInteger(entry.weight) || Number(entry.weight) <= 0 ||
+        (index > 0 && Number(entry.at) < Number(value.dispatched![index - 1].at)))) {
+      throw new Error("Invalid weather quota ledger");
+    }
+    const dispatched = value.dispatched as Array<{ at: number; weight: number }>;
+    const monthWeight = Number(value.monthWeight);
+    if (dispatched.filter(entry => shanghaiMonth(entry.at) === value.month)
+      .reduce((sum, entry) => sum + entry.weight, 0) > monthWeight) throw new Error("Invalid weather quota month total");
+    openMeteoPool.dispatched = dispatched.filter(entry => now - entry.at < OPEN_METEO_WINDOWS[2].ms);
+    openMeteoPool.month = currentMonth;
+    openMeteoPool.monthWeight = value.month === currentMonth ? monthWeight : 0;
+    openMeteoPool.lastLedgerAt = Number(value.updatedAt);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") openMeteoPool.ledgerInvalid = true;
+  }
+}
+
+function saveLedger(now: number, dispatched: Array<{ at: number; weight: number }>, month: string, monthWeight: number): boolean {
+  if (!ledgerEnabled) return true;
+  const temporary = ledgerFile + "." + process.pid + "." + randomUUID() + ".tmp";
+  try {
+    fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });
+    fs.writeFileSync(temporary, JSON.stringify({ version: 1, updatedAt: now, month, monthWeight, dispatched }));
+    fs.renameSync(temporary, ledgerFile);
+    return true;
+  } catch {
+    try { fs.unlinkSync(temporary); } catch { /* A failed write may not create a temporary file. */ }
+    return false;
+  }
+}
 
 function meteoRequest(url: string): OpenMeteoRequest {
   const params = new URL(url).searchParams;
@@ -127,7 +190,8 @@ export class OpenMeteoRateLimitError extends Error {
     readonly dailyLimit = false,
     readonly limitSource: OpenMeteoLimitSource = "provider-cooldown",
   ) {
-    const label = limitSource === "local-budget" ? "本地天气取数预算已满"
+    const label = limitSource === "local-storage" ? "本地天气用量记录不可用"
+      : limitSource === "local-budget" ? "本地天气取数预算已满"
       : limitSource === "local-queue" ? "本地天气取数队列繁忙"
       : dailyLimit ? "天气上游每日额度已用尽" : "天气上游限流冷却中";
     super(label + "，请 " + Math.ceil(retryAfterMs / 1000) + " 秒后重试");
@@ -174,20 +238,30 @@ function drainOpenMeteoQueue(): void {
       continue;
     }
     if (task.request) {
+      if (pool.ledgerInvalid || now < pool.lastLedgerAt) {
+        task.rejectLimit(60_000, false, "local-storage");
+        continue;
+      }
       const dayMs = OPEN_METEO_WINDOWS[2].ms;
       while (pool.dispatched.length && now - pool.dispatched[0].at >= dayMs) pool.dispatched.shift();
-      const delay = budgetDelay(now, task.request.weight);
+      const month = shanghaiMonth(now);
+      const monthWeight = pool.month === month ? pool.monthWeight : 0;
+      const monthlyDelay = monthWeight + task.request.weight > OPEN_METEO_MONTH_LIMIT ? nextShanghaiMonth(now) - now : 0;
+      const delay = Math.max(budgetDelay(now, task.request.weight), monthlyDelay);
       if (delay > 0) {
         task.rejectLimit(delay, false, "local-budget");
         continue;
       }
-      const month = new Date(now + 8 * 60 * 60_000).toISOString().slice(0, 7);
-      if (pool.month !== month) {
-        pool.month = month;
-        pool.monthWeight = 0;
+      const dispatched = [...pool.dispatched, { at: now, weight: task.request.weight }];
+      const total = monthWeight + task.request.weight;
+      if (!saveLedger(now, dispatched, month, total)) {
+        task.rejectLimit(60_000, false, "local-storage");
+        continue;
       }
-      pool.dispatched.push({ at: now, weight: task.request.weight });
-      pool.monthWeight += task.request.weight;
+      pool.dispatched = dispatched;
+      pool.month = month;
+      pool.monthWeight = total;
+      pool.lastLedgerAt = now;
     }
     pool.active += 1;
     void (async () => task.run())().then(task.resolve, task.reject).finally(() => {

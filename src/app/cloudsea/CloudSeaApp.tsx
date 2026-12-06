@@ -201,7 +201,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     if (deadline > retryAtRef.current) {
       retryAtRef.current = deadline;
       const source = response.headers.get("X-Weather-Limit-Source");
-      cooldownLabel.current = source === "local-budget" ? "本地取数额度冷却中"
+      cooldownLabel.current = source === "local-storage" ? "本地取数记录暂不可用"
+        : source === "local-budget" ? "本地取数额度冷却中"
         : source === "local-queue" ? "本地取数队列繁忙"
         : source === "local-refresh" ? "本地刷新冷却中"
         : "供应商冷却中";
