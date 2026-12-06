@@ -1,4 +1,4 @@
-import { OpenMeteoRateLimitError, withOpenMeteoProviderSlot, noteOpenMeteoRateLimit, currentOpenMeteoRateLimit } from "./forecast";
+import { OpenMeteoRateLimitError, currentOpenMeteoRateLimit, requestOpenMeteo } from "./openMeteoQuota";
 import { hasUsablePressureProfile } from "./pressureIntegrity";
 export {
   pressureProfileAt,
@@ -78,6 +78,7 @@ export interface PressureForecastBatchResult {
   errors: Record<string, string>;
   surface?: Record<string, RawSiteHourly>;
   surfaceErrors?: Record<string, string>;
+  surfaceLimit?: OpenMeteoRateLimitError;
 }
 
 const CLOUD_SEA_SURFACE_FIELDS = ["cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "relative_humidity_2m", "wind_speed_10m", "precipitation"] as const;
@@ -163,16 +164,9 @@ export function buildPressureForecastBatchUrl(
   return `${OPEN_METEO_FORECAST_URL}?${params.toString()}`;
 }
 
-async function providerError(response: Response): Promise<Error> {
-  const body = (await response.json().catch(() => null)) as
-    | { reason?: string }
-    | null;
-  if (response.status === 429) return noteOpenMeteoRateLimit(response.headers.get("Retry-After"), body?.reason ?? "");
-  return new Error(
-    body?.reason
-      ? `气压接口返回 ${response.status}：${body.reason}`
-      : `气压接口返回 ${response.status}`,
-  );
+function providerError(status: number, data: unknown): Error {
+  const reason = (data as { reason?: unknown } | null)?.reason;
+  return new Error(typeof reason === "string" ? ("气压接口返回 " + status + "：" + reason) : ("气压接口返回 " + status));
 }
 
 function waitForPressureRetry(ms: number, signal?: AbortSignal): Promise<void> {
@@ -234,17 +228,18 @@ async function requestPressureJson(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const request = pressureRequestSignal(signal);
     try {
-      const response = await withOpenMeteoProviderSlot(() => fetch(url, {
+      const response = await requestOpenMeteo(url, {
         signal: request.signal,
         cache: "no-store",
         headers: { Accept: "application/json" },
-      }));
-      if (response.ok) return await response.json();
-      lastError = await providerError(response);
-      if (lastError instanceof OpenMeteoRateLimitError) break;
-      if (response.status < 500 && response.status !== 429) break;
+      }, attempt + 1);
+      if (response.ok) return response.data;
+      lastError = providerError(response.status, response.data);
+      if (response.status < 500) break;
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (lastError && error instanceof OpenMeteoRateLimitError &&
+        (error.limitSource === "local-budget" || error.limitSource === "local-queue")) break;
       lastError = error;
       if (error instanceof OpenMeteoRateLimitError || currentOpenMeteoRateLimit()) break;
     } finally {
@@ -457,6 +452,7 @@ export async function fetchPressureForecastBatch(
   const errors: Record<string, string> = {};
   const surface: Record<string, RawSiteHourly> = {};
   const surfaceErrors: Record<string, string> = {};
+  let surfaceLimit: OpenMeteoRateLimitError | undefined;
   locations.forEach((location, index) => {
     try {
       const entry = list[index];
@@ -502,6 +498,7 @@ export async function fetchPressureForecastBatch(
           catch (error) { surfaceErrors[location.id] = error instanceof Error ? error.message : "地面补取不可用"; }
         });
       } catch (error) {
+        if (error instanceof OpenMeteoRateLimitError) surfaceLimit = error;
         pending.forEach(location => { surfaceErrors[location.id] = error instanceof Error ? error.message : "地面来源补取失败"; });
       }
     }
@@ -510,7 +507,7 @@ export async function fetchPressureForecastBatch(
   if (Object.keys(data).length === 0 && Object.keys(surface).length === 0) {
     throw new Error(Object.values(errors)[0] ?? "气压剖面不可用");
   }
-  return { data, errors, ...(cloudSea ? { surface, surfaceErrors } : {}) };
+  return { data, errors, ...(cloudSea ? { surface, surfaceErrors, surfaceLimit } : {}) };
 }
 
 export async function fetchPressureForecast(

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-afterEach(() => { vi.useRealTimers(); vi.resetModules(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetModules(); vi.unstubAllEnvs(); });
 
 describe("provider quota cooldown", () => {
   it("preserves a daily cooldown over a process restart without accepting an excessive deadline", async () => {
@@ -82,5 +82,88 @@ describe("provider quota cooldown", () => {
     expect(noteOpenMeteoRateLimit("60", "Too many concurrent requests").retryAfterMs).toBe(60_000);
     await vi.advanceTimersByTimeAsync(60_000);
     await expect(withOpenMeteoProviderSlot(async () => "ok")).resolves.toBe("ok");
+  });
+});
+
+describe("shared free-tier forecast budget", () => {
+  function probeUrl(locations = 1, fields = 1) {
+    const params = new URLSearchParams({
+      latitude: Array(locations).fill(30).join(","),
+      longitude: Array(locations).fill(120).join(","),
+      hourly: Array.from({ length: fields }, (_, index) => "field_" + index).join(","),
+      forecast_days: "1",
+    });
+    return "https://api.open-meteo.com/v1/forecast?" + params;
+  }
+
+  it("counts locations and fields before dispatch and recovers when the minute rolls off", async () => {
+    vi.useFakeTimers();
+    const { requestOpenMeteo } = await import("@/lib/openMeteoQuota");
+    const upstream = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", upstream);
+    for (let batch = 0; batch < 3; batch += 1) await requestOpenMeteo(probeUrl(18, 75), {});
+    await expect(requestOpenMeteo(probeUrl(18, 75), {})).rejects.toMatchObject({
+      limitSource: "local-budget", retryAfterMs: 60_000,
+    });
+    await requestOpenMeteo(probeUrl(), {});
+    expect(upstream).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await requestOpenMeteo(probeUrl(18, 75), {});
+    expect(upstream).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps two active bodies, removes a canceled waiter and closes admission on a streamed upstream 429", async () => {
+    const { requestOpenMeteo, openMeteoRateLimitHeaders } = await import("@/lib/openMeteoQuota");
+    let finish429!: () => void;
+    let finish200!: () => void;
+    const rateLimited = new Promise((resolve) => {
+      finish429 = () => resolve({ reason: "Daily API request limit exceeded" });
+    });
+    const successful = new Promise((resolve) => {
+      finish200 = () => resolve({});
+    });
+    const upstream = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 429, headers: new Headers({ "Retry-After": "90" }), json: () => rateLimited })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: () => successful });
+    vi.stubGlobal("fetch", upstream);
+    const url = probeUrl();
+    const first = requestOpenMeteo(url, {});
+    const firstOutcome = first.catch((error: unknown) => error);
+    const second = requestOpenMeteo(url, {});
+    const controller = new AbortController();
+    const canceled = expect(requestOpenMeteo(url, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+    const suppressed = expect(requestOpenMeteo(url, {})).rejects.toMatchObject({ limitSource: "provider-cooldown" });
+    expect(upstream).toHaveBeenCalledTimes(2);
+    controller.abort();
+    await canceled;
+    finish200();
+    expect((await second).status).toBe(200);
+    await suppressed;
+    finish429();
+    const error = await firstOutcome;
+    const { OpenMeteoRateLimitError } = await import("@/lib/openMeteoQuota");
+    expect(error).toBeInstanceOf(OpenMeteoRateLimitError);
+    expect(error).toMatchObject({ limitSource: "upstream-429", dailyLimit: true });
+    expect(openMeteoRateLimitHeaders(null, error as InstanceType<typeof OpenMeteoRateLimitError>)).toMatchObject({
+      "Retry-After": "90", "X-Weather-Limit": "daily", "X-Weather-Limit-Source": "upstream-429",
+    });
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it("times out waiting before dispatch when a provider body stays open", async () => {
+    vi.useFakeTimers();
+    const { requestOpenMeteo } = await import("@/lib/openMeteoQuota");
+    let release!: () => void;
+    const body = new Promise((resolve) => { release = () => resolve({}); });
+    const upstream = vi.fn(async () => ({ ok: true, status: 200, json: () => body }));
+    vi.stubGlobal("fetch", upstream);
+    const first = requestOpenMeteo(probeUrl(), {});
+    const second = requestOpenMeteo(probeUrl(), {});
+    const waited = expect(requestOpenMeteo(probeUrl(), {})).rejects.toMatchObject({ limitSource: "local-queue" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await waited;
+    release();
+    await Promise.all([first, second]);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 });

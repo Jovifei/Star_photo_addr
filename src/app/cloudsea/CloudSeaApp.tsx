@@ -177,8 +177,10 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const [primarySettled, setPrimarySettled] = useState("");
   const [outlookIntent, setOutlookIntent] = useState(0);
   const [retryAt, setRetryAt] = useState(0);
-  const [cooling, setCooling] = useState(false);
+  const [cooldownNotice, setCooldownNotice] = useState<string | null>(null);
+  const cooling = Boolean(cooldownNotice);
   const retryAtRef = useRef(0);
+  const cooldownLabel = useRef("供应商冷却中");
   const latestSnapshots = useRef(rawSnapshots);
   const outlookCacheReads = useRef(new Map<string, Promise<CloudSeaSnapshot | null>>());
   const attemptedOutlook = useRef(new Set<string>());
@@ -188,6 +190,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
 
   const recordCooldown = useCallback((response: Response) => {
     const value = response.headers.get("Retry-After");
+    if (response.headers.get("X-Cloudsea-Cache") === "cache-only-miss") return false;
     if (response.status !== 429 && value === null) return false;
     if (response.ok && response.headers.get("X-Cloudsea-Cache") === "degraded-reuse" &&
       !response.headers.has("X-Weather-Limit")) return false;
@@ -197,8 +200,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     const deadline = now + (Number.isFinite(duration) ? Math.max(1_000, duration) : 60_000);
     if (deadline > retryAtRef.current) {
       retryAtRef.current = deadline;
+      const source = response.headers.get("X-Weather-Limit-Source");
+      cooldownLabel.current = source === "local-budget" ? "本地取数额度冷却中"
+        : source === "local-queue" ? "本地取数队列繁忙"
+        : source === "local-refresh" ? "本地刷新冷却中"
+        : "供应商冷却中";
       setRetryAt(deadline);
-      setCooling(true);
+      setCooldownNotice(cooldownLabel.current);
     }
     return true;
   }, []);
@@ -217,7 +225,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     const timer = window.setTimeout(() => {
       for (const key of pendingOutlookRetry.current) attemptedOutlook.current.delete(key);
       pendingOutlookRetry.current.clear();
-      setCooling(false);
+      setCooldownNotice(null);
     }, Math.max(0, retryAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [retryAt]);
@@ -274,7 +282,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         snapshotControllerRef.current = null;
         setRefreshing(false);
         setLoading(false);
-        setDataNotice("天气供应商冷却中，保留现有结果。");
+        setDataNotice(cooldownLabel.current + "，保留现有结果。");
         setPrimarySettled(primaryKey);
         return;
       }
@@ -348,7 +356,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           }
           results.push({ date, snapshot, error: lastError });
           if (providerCooldown) {
-            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: "天气供应商冷却中，未继续请求后续日期" });
+            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期" });
             break;
           }
         }
@@ -713,7 +721,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       model={model}
       range={range}
       threshold={scoreThreshold}
-      cooling={cooling}
+      cooling={cooldownNotice}
       onDate={openOutlook}
       onSite={openOutlook}
       onRetry={nativePressureModel ? retryOutlook : undefined}

@@ -114,7 +114,7 @@ export default function CloudSeaOutlook({
   model: string;
   range: number;
   threshold: number;
-  cooling: boolean;
+  cooling: string | null;
   onDate: (offset: OutlookOffset) => void;
   onSite: (offset: OutlookOffset, id: string) => void;
   onRetry?: () => void;
@@ -143,8 +143,8 @@ export default function CloudSeaOutlook({
         <h2>明后日云海山峰</h2>
         <span>{phase === "morning" ? "晨间 05:00–08:00" : "傍晚 17:00–19:00"} · {model.toUpperCase()}</span>
         {onRetry && days.some((day) => day.snapshot === null) && days.every((day) => day.snapshot !== undefined) ? (
-          <button type="button" className="cloudsea-outlook-retry" disabled={cooling} onClick={onRetry}>
-            {cooling ? "供应商冷却中" : "重试缺失日期"}
+          <button type="button" className="cloudsea-outlook-retry" disabled={Boolean(cooling)} onClick={onRetry}>
+            {cooling ?? "重试缺失日期"}
           </button>
         ) : null}
       </div>
@@ -191,7 +191,7 @@ export default function CloudSeaOutlook({
                 <p className="cloudsea-outlook-meta">{summary.collectedAt
                   ? "Open-Meteo · 最早采集 " + summary.collectedAt : "采集时间待核"}</p>
               </> : <p className="cloudsea-outlook-empty">{snapshot === undefined ? "正在逐日读取预报"
-                : cooling ? "供应商冷却中，稍后按日读取" : "点击日期，读取该日并查看排行"}</p>}
+                : cooling ? cooling + "，稍后按日读取" : "点击日期，读取该日并查看排行"}</p>}
             </article>
           );
         })}
