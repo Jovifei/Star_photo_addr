@@ -79,31 +79,36 @@ docker run --rm -v "$volume:/source:ro" -v "$backup:/backup" --entrypoint sh nod
 hashes() {
   docker run --rm -v "$1:/data:ro" --entrypoint sh node:24-alpine -c 'cd /data && sha256sum observing/weather-quota-ledger-v1.json observing/fireglow-source-v2-*-gfs.json cloudsea/cloudsea-*-gfs.json' | sort
 }
+probe() {
+  local expected="$1" path="$2"
+  docker run --rm --network "$net" --entrypoint node node:24-alpine -e \
+    'fetch(process.argv[1],{signal:AbortSignal.timeout(8000)}).then(async r=>{const body=await r.text(); if(r.status!==Number(process.argv[2])){console.error(`HTTP ${r.status}: ${body}`);process.exitCode=1;return} process.stdout.write(body)}).catch(e=>{console.error(e.message);process.exitCode=1})' \
+    "http://star-app:3000$path" "$expected"
+}
 hashes "$volume" > "$proof/original.sha256"
 hashes "$backup" > "$proof/backup.sha256"
 diff -u "$proof/original.sha256" "$proof/backup.sha256"
 
 phase() {
   local label="$1" image="$2" expected="$3" data="$4"
-  docker run -d --name "$app" --network "$net" --network-alias star-app -p 127.0.0.1:18765:3000 \
+  docker run -d --name "$app" --network "$net" --network-alias star-app \
     -v "$data:/app/data/snapshots" -e OBSERVING_SNAPSHOT_DIR=/app/data/snapshots/observing \
     -e STARPHOTO_CLOUDSEA_SNAPSHOT_DIR=/app/data/snapshots/cloudsea -e STARPHOTO_CLOUDSEA_RANGE_EXPERIMENT=0 \
     -e OPEN_METEO_FORECAST_URL=http://127.0.0.1:1/v1/forecast "$image" >/dev/null
   for attempt in $(seq 1 60); do
-    if curl -fsS http://127.0.0.1:18765/healthz > "$proof/$label-health.json"; then break; fi
+    if probe 200 /healthz > "$proof/$label-health.json"; then break; fi
     sleep 1
   done
   jq -e --arg sha "$expected" '.buildRevision == $sha' "$proof/$label-health.json" >/dev/null
-  for route in / /sites /cloudsea /fireglow; do curl -fsS -o /dev/null "http://127.0.0.1:18765$route"; done
+  for route in / /sites /cloudsea /fireglow; do probe 200 "$route" > /dev/null; done
   for date in $(jq -r '.dates[]' "$fixtures/manifest.json"); do
     for topic in cloudsea fireglow; do
       if [[ "$topic" == cloudsea && "$label" != candidate ]]; then
-        status=$(curl -sS -o "$proof/$label-$topic-$date.json" -w '%{http_code}' "http://127.0.0.1:18765/api/$topic/snapshot?date=$date&model=gfs&cache_only=1&allow_partial=1")
-        test "$status" = 429
+        probe 429 "/api/$topic/snapshot?date=$date&model=gfs&cache_only=1&allow_partial=1" > "$proof/$label-$topic-$date.json"
         jq -e '.error == "cache-only-miss"' "$proof/$label-$topic-$date.json" >/dev/null
         continue
       fi
-      curl -fsS "http://127.0.0.1:18765/api/$topic/snapshot?date=$date&model=gfs&cache_only=1&allow_partial=1" > "$proof/$label-$topic-$date.json"
+      probe 200 "/api/$topic/snapshot?date=$date&model=gfs&cache_only=1&allow_partial=1" > "$proof/$label-$topic-$date.json"
       jq -e --arg date "$date" '.date == $date and .model == "gfs" and (.sites | length >= 2)' "$proof/$label-$topic-$date.json" >/dev/null
       for key in morning evening; do jq -e --arg phase "$key" '[.sites[] | .[$phase].score | select(type == "number")] | length >= 2' "$proof/$label-$topic-$date.json" >/dev/null; done
     done
