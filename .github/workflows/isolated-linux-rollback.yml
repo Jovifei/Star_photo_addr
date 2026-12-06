@@ -1,0 +1,43 @@
+name: Isolated Linux rollback rehearsal
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-rollback:
+    if: github.event.pull_request.head.ref == '验证/回退-417C-Linux演练'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout test scripts
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: test-code
+          persist-credentials: false
+      - name: Checkout previous release
+        uses: actions/checkout@v4
+        with:
+          ref: 60f9c3828307c6e27893f58d1da8c782c666cd5d
+          path: baseline
+          persist-credentials: false
+      - name: Checkout fixed candidate
+        uses: actions/checkout@v4
+        with:
+          ref: fe8e7540c5cac5e4619e0b8e750c742222797e2a
+          path: candidate
+          persist-credentials: false
+      - name: Run isolated three-phase rollback
+        run: bash test-code/scripts/ci-linux-rollback-rehearsal.sh
+      - name: Save rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-linux-rollback-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/star-linux-rollback-evidence
+          if-no-files-found: error
+          retention-days: 7
