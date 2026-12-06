@@ -567,7 +567,7 @@ export default function FireglowApp({ initialSearch, initialDate }: { initialSea
             : !best ? "无达门槛点位" : "";
           return (
             <button key={day.date} type="button" className="fireglow-outlook-day" aria-pressed={rangeMode === day.offset}
-              onClick={() => { changeRange(day.offset); setSelectedId(null); setPickedPoint(null); }}>
+              onClick={() => changeRange(day.offset)}>
               <span className="fireglow-outlook-date"><strong>{day.label}</strong> {formatCompactCalendarDate(day.date)}</span>
               {top.map((entry) => <span key={entry.id} className="fireglow-outlook-copy">
                 <strong>{entry.name}</strong>

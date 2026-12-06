@@ -689,8 +689,6 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     if (siteId) {
       handleSelectSite(siteId);
     } else {
-      setSelectedSiteId(null);
-      setPickedPoint(null);
       if (range === offset && !loading && !snapshots[shiftDate(baseDate, offset)]) void fetchSnapshots();
     }
     setOutlookIntent((value) => value + 1);
