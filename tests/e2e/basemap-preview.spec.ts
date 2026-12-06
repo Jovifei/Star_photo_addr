@@ -63,8 +63,10 @@ test("map setup keeps its position when the preview tile cannot load", async ({ 
     });
     await expect(preview).toBeAttached();
     const initial = await position();
+    expect(initial.height).toBeGreaterThan(0);
     release();
     await expect(preview).toHaveCount(0);
+    await expect(setup).toHaveAttribute("aria-hidden", "true");
     expect(await position()).toEqual(initial);
   } finally {
     release();

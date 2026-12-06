@@ -1,11 +1,13 @@
 "use client";
 
-import Link from "next/link";
+import Link, { useLinkStatus } from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { locationIdentity, sameLocationIdentity } from "@/lib/locationIdentity";
 import { StoreContext } from "@/lib/storeContext";
 import { buildProductHref, readProductLinkContext, type ProductLinkContext } from "@/lib/productRoutes";
+
+import "./navigation-feedback.css";
 
 /** Prerender skeleton: same four entries so header width never jumps. */
 export function NavTabsFallback() {
@@ -25,9 +27,45 @@ export function NavTabsFallback() {
   );
 }
 
+/** The framework owns navigation; the notice is only shown for slow links. */
+function PendingLinkFeedback({ active, label, setNotice }: {
+  active: boolean;
+  label: string;
+  setNotice: Dispatch<SetStateAction<string | null>>;
+}) {
+  const { pending } = useLinkStatus();
+
+  useEffect(() => {
+    if (!pending || active) return;
+    let shown = false;
+    const timer = window.setTimeout(() => {
+      shown = true;
+      setNotice(label);
+    }, 200);
+
+    const dismiss = () => {
+      window.clearTimeout(timer);
+      if (shown) setNotice((current) => current === label ? null : current);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) dismiss();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("popstate", dismiss);
+    return () => {
+      dismiss();
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("popstate", dismiss);
+    };
+  }, [active, label, pending, setNotice]);
+
+  return null;
+}
+
 /** Shared navigation with explicit workspace purpose, not three look-alike labels. */
 export default function NavTabs() {
   const navRef = useRef<HTMLElement>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
     const nav = navRef.current;
     const shell = nav?.closest<HTMLElement>(".app-shell");
@@ -133,7 +171,7 @@ export default function NavTabs() {
   ];
 
   return (
-    <nav ref={navRef} className="nav-tabs" aria-label="页面导航">
+    <nav ref={navRef} className="nav-tabs product-nav-feedback" aria-label="页面导航">
       {tabs.map((tab) => (
         <Link
           key={tab.id}
@@ -145,8 +183,12 @@ export default function NavTabs() {
         >
           <span>{tab.label}</span>
           <small className="nav-tab-hint">{tab.hint}</small>
+          <PendingLinkFeedback active={tab.active} label={tab.label} setNotice={setNotice} />
         </Link>
       ))}
+      <span className="nav-pending-status" role="status">
+        {notice && !tabs.some((tab) => tab.active && tab.label === notice) ? <span>正在打开{notice}</span> : null}
+      </span>
     </nav>
   );
 }

@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rmdir, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { NextRequest } from "next/server";
 import { providerUnits } from "../fixtures/providerUnits";
 import { PROVIDER_VALIDATION_VERSION } from "@/lib/providerWeatherIntegrity";
@@ -135,6 +138,499 @@ afterEach(() => {
 });
 
 describe("GET /api/cloudsea/snapshot", () => {
+
+  it("coalesces 20 page, manual and prewarm requests with two provider bodies in flight", async () => {
+    const date = "2026-09-19";
+    const query = "date=" + date + "&model=gfs";
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    let bodies = 0;
+    let peak = 0;
+    const appLatencies: number[] = [];
+    const releaseBodies: Array<() => void> = [];
+    const provider = vi.fn(async (input: string | URL | Request) => {
+      const size = coordinateCount(new URL(String(input)));
+      return {
+        ok: true, status: 200,
+        json: async () => {
+          bodies += 1;
+          peak = Math.max(peak, bodies);
+          await new Promise<void>(resolve => releaseBodies.push(resolve));
+          bodies -= 1;
+          return Array.from({ length: size }, () => combinedEntry(date));
+        },
+      };
+    });
+    vi.stubGlobal("fetch", provider);
+    const makeRequest = (suffix: string, signal?: AbortSignal, userAgent?: string) => new NextRequest(
+      "http://localhost/api/cloudsea/snapshot?" + query + suffix,
+      { signal, headers: userAgent ? { "User-Agent": userAgent } : undefined },
+    );
+    const start = performance.now();
+    const resourceStart = process.resourceUsage();
+    const controller = new AbortController();
+    const owner = GET(makeRequest("&refresh=1", controller.signal));
+    await vi.waitFor(() => expect(releaseBodies).toHaveLength(2));
+    const waiting = Array.from({ length: 19 }, (_, i) => {
+      const kind = i % 3;
+      const initiated = performance.now();
+      return GET(makeRequest(kind === 1 ? "&refresh=1" : "", undefined,
+        kind === 2 ? "star-weather-snapshot-worker/0.3.1" : "browser")).then(response => {
+        appLatencies.push(performance.now() - initiated);
+        return response;
+      });
+    });
+    controller.abort();
+    expect((await owner).status).toBe(499);
+    const cacheMiss = await GET(makeRequest("&cache_only=1"));
+    expect(cacheMiss.headers.get("X-Cloudsea-Cache")).toBe("cache-only-miss");
+    expect(provider).toHaveBeenCalledTimes(2);
+    releaseBodies.splice(0).forEach(release => release());
+    await vi.waitFor(() => expect(releaseBodies).toHaveLength(1));
+    releaseBodies.splice(0).forEach(release => release());
+    const results = await Promise.all(waiting);
+    expect(results.every(r => r.ok && r.headers.get("X-Cloudsea-Work") === "joined")).toBe(true);
+    expect(await results[0].json()).toMatchObject({ date, surface: { availableSites: 54 } });
+    expect(provider).toHaveBeenCalledTimes(3);
+    expect(peak).toBe(2);
+    const cached = await GET(makeRequest(""));
+    expect(["memory", "degraded-reuse"]).toContain(cached.headers.get("X-Cloudsea-Cache"));
+    const cooling = await GET(makeRequest("&refresh=1"));
+    expect(cooling.headers.get("X-Weather-Limit-Source")).toBe("local-refresh");
+    expect(provider).toHaveBeenCalledTimes(3);
+    if (process.env.STARPHOTO_OPEN_METEO_METRICS === "1") {
+      appLatencies.sort((a, b) => a - b);
+      const resources = process.resourceUsage();
+      console.info("[cloudsea-fixture]", JSON.stringify({
+        callers: 20, accepted: results.length, providerAttempts: provider.mock.calls.length, peak,
+        elapsedMs: performance.now() - start,
+        p50Ms: appLatencies[Math.ceil(appLatencies.length * 0.50) - 1],
+        p95Ms: appLatencies[Math.ceil(appLatencies.length * 0.95) - 1],
+        cpuUserMs: (resources.userCPUTime - resourceStart.userCPUTime) / 1_000,
+        maxRssKiB: resources.maxRSS,
+      }));
+    }
+  });
+
+
+  it("restores same-date degraded data after a restart without promoting it to cache-only", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-disk-"));
+    const date = "2026-09-21";
+    const file = path.join(directory, "cloudsea-" + date + "-icon.json");
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const rows = Array.from({ length: coordinateCount(url) }, () => combinedEntry(date));
+      if (url.searchParams.get("latitude")?.split(",")[0] === String(CLOUD_SEA_SITES[0].latitude)) {
+        rows[0] = missingPressureEntry(date);
+      }
+      return Response.json(rows);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const query = "date=" + date + "&model=icon";
+      const { GET: firstProcess } = await import("@/app/api/cloudsea/snapshot/route");
+      const first = await firstProcess(request(query));
+      expect(first.headers.get("X-Cloudsea-Cache")).toBe("degraded");
+      const fetched = await first.json();
+      expect(fetched.pressure.availableSites).toBeLessThan(CLOUD_SEA_SITES.length);
+      const memoryOptIn = await firstProcess(request(query + "&cache_only=1&allow_partial=1"));
+      expect(memoryOptIn.status).toBe(200);
+      expect(memoryOptIn.headers.get("X-Cloudsea-Cache")).toBe("cache-only-partial-memory");
+      const saved = JSON.parse(await readFile(file, "utf8"));
+      expect(saved.provenance).toEqual(fetched.provenance);
+
+      vi.resetModules();
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      const cached = await restarted(request(query));
+      expect(cached.headers.get("X-Cloudsea-Cache")).toBe("degraded-disk");
+      expect(cached.headers.get("Cache-Control")).toBe("no-store");
+      const restored = await cached.json();
+      expect(restored.generatedAt).toBe(fetched.generatedAt);
+      expect(restored.provenance).toEqual(fetched.provenance);
+      expect(restored.pressure).toEqual(fetched.pressure);
+      expect(restored.sites).toEqual(fetched.sites);
+      const withoutQualification = await restarted(request(query + "&cache_only=1"));
+      expect(withoutQualification.status).toBe(429);
+      expect(withoutQualification.headers.get("X-Cloudsea-Cache")).toBe("cache-only-miss");
+      const diskOptIn = await restarted(request(query + "&cache_only=1&allow_partial=1"));
+      expect(diskOptIn.status).toBe(200);
+      expect(diskOptIn.headers.get("X-Cloudsea-Cache")).toBe("cache-only-partial-disk");
+      expect(diskOptIn.headers.has("Retry-After")).toBe(false);
+      expect((await diskOptIn.json()).stale).toBe(false);
+      const otherModel = await restarted(request("date=" + date + "&model=best_match&cache_only=1&allow_partial=1"));
+      expect(otherModel.status).toBe(429);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      vi.advanceTimersByTime(31 * 60_000);
+      const oldOptIn = await restarted(request(query + "&cache_only=1&allow_partial=1"));
+      expect(oldOptIn.headers.get("X-Cloudsea-Cache")).toBe("cache-only-partial-disk");
+      expect((await oldOptIn.json()).stale).toBe(true);
+      const failingProvider = vi.fn(async () => Response.json({ reason: "provider cooldown" }, {
+        status: 429, headers: { "Retry-After": "34" },
+      }));
+      vi.stubGlobal("fetch", failingProvider);
+      const fallback = await restarted(request(query));
+      expect(failingProvider).toHaveBeenCalled();
+      expect(fallback.status).toBe(200);
+      expect(fallback.headers.get("Retry-After")).toBe("34");
+      expect(fallback.headers.get("X-Cloudsea-Cache")).toBe("degraded-stale-on-error");
+      const old = await fallback.json();
+      expect(old).toMatchObject({ stale: true, generatedAt: fetched.generatedAt, pressure: fetched.pressure,
+        sites: fetched.sites, provenance: fetched.provenance });
+      expect(old.refreshError).toContain("部分真实数据");
+
+      vi.advanceTimersByTime(6 * 60 * 60_000);
+      const expired = await restarted(request(query + "&cache_only=1&allow_partial=1"));
+      expect(expired.status).toBe(429);
+      expect(expired.headers.get("X-Cloudsea-Cache")).toBe("cache-only-miss");
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(file).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("preserves the better real snapshot when a later GFS refresh loses whole batches", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-regression-"));
+    const date = "2026-12-05";
+    const file = path.join(directory, "cloudsea-" + date + "-gfs.json");
+    const query = "date=" + date + "&model=gfs";
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let degraded = false;
+    const provider = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const firstLatitude = url.searchParams.get("latitude")?.split(",")[0];
+      const batch = [0, 18, 36].findIndex(index => firstLatitude === String(CLOUD_SEA_SITES[index].latitude));
+      const surfaceFallback = url.searchParams.get("models") === "ncep_gfs013";
+      if (degraded && (batch === 2 || surfaceFallback)) return Response.json({}, { status: 503 });
+      const rows = Array.from({ length: coordinateCount(url) }, (_, index) => {
+        if (degraded && batch === 0) return pressureEntry(date);
+        return batch === 0 && index === 0 ? missingPressureEntry(date) : combinedEntry(date);
+      });
+      return Response.json(rows);
+    });
+    vi.stubGlobal("fetch", provider);
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const original = await (await GET(request(query))).json();
+      expect(original.surface.availableSites).toBe(54);
+      expect(original.pressure.receivedSites).toBe(53);
+      expect(original.pressure.availableSites).toBeLessThan(54);
+      expect(original.provenance.sourcesBySite[CLOUD_SEA_SITES[1].id][0]).toMatchObject({
+        transport: "open-meteo-api", timeZone: "Asia/Shanghai", providerRunAt: null,
+        nativeGrid: { providerModel: "ncep_gfs025", latitude: 30, longitude: 120, elevationM: 400 },
+        effectiveTimes: fixtureTimes(date),
+      });
+
+      // Exercise the disk candidate and its original source age after a process restart.
+      vi.resetModules();
+      vi.advanceTimersByTime(35 * 60_000);
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      degraded = true;
+      const refresh = await restarted(request(query + "&refresh=1"));
+      expect(refresh.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      expect(refresh.headers.get("Retry-After")).toBeNull();
+      const retained = await refresh.json();
+      expect(retained).toMatchObject({
+        stale: true,
+        generatedAt: original.generatedAt,
+        coverageFallback: { surfaceAvailableSites: 18, pressureReceivedSites: 36, pressureCompleteSites: 18,
+          cause: "天气接口部分地点缺少可用数据" },
+      });
+      expect(retained.provenance).toEqual(original.provenance);
+      expect(retained.sites).toEqual(original.sites);
+      expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+        stale: false, generatedAt: original.generatedAt, coverageFallback: retained.coverageFallback,
+      });
+      const cooling = await restarted(request(query + "&refresh=1"));
+      expect(cooling.headers.get("X-Cloudsea-Cache")).toBe("refresh-cooldown");
+      expect((await cooling.json()).coverageFallback).toEqual(retained.coverageFallback);
+
+      vi.resetModules();
+      const { GET: secondRestart } = await import("@/app/api/cloudsea/snapshot/route");
+      const retainedAfterRestart = await secondRestart(request(query + "&cache_only=1&allow_partial=1"));
+      expect(await retainedAfterRestart.json()).toMatchObject({ stale: true, coverageFallback: retained.coverageFallback });
+      const callsBeforeCooldownRead = provider.mock.calls.length;
+      const ordinaryCooldownRead = await secondRestart(request(query));
+      expect(await ordinaryCooldownRead.json()).toMatchObject({ stale: true, coverageFallback: retained.coverageFallback });
+      expect(provider).toHaveBeenCalledTimes(callsBeforeCooldownRead);
+
+      degraded = false;
+      vi.advanceTimersByTime(61_000);
+      const recovered = await (await secondRestart(request(query))).json();
+      expect(recovered.generatedAt).not.toBe(original.generatedAt);
+      expect(recovered.coverageFallback).toBeUndefined();
+      expect(recovered.stale).toBe(false);
+      expect(recovered.surface.availableSites).toBe(54);
+
+      // Once the old batch has genuinely expired, disclose the current partial response.
+      degraded = true;
+      vi.advanceTimersByTime(6 * 60 * 60_000 + 1000);
+      const current = await secondRestart(request(query + "&refresh=1"));
+      expect(current.headers.get("X-Cloudsea-Cache")).toBe("degraded");
+      expect(await current.json()).toMatchObject({ stale: false, surface: { availableSites: 18 } });
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(file).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("retains 36 morning scores when a new batch only scores 10 with unchanged coverage totals", async () => {
+    const date = "2026-12-05";
+    const query = `date=${date}&model=gfs`;
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-window-regression-"));
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    const siteIndices = [
+      0, 1, 2, 3, 4, 5, 6, 9, 10, 12, 13, 14, 15, 16, 18, 19, 20, 21,
+      22, 23, 24, 25, 26, 27, 28, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+    ];
+    let morningCount = 36;
+    let strongerWind = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const firstLatitude = url.searchParams.get("latitude")?.split(",")[0];
+      const start = [0, 18, 36].find(index => String(CLOUD_SEA_SITES[index].latitude) === firstLatitude);
+      if (start === undefined) throw new Error("Unexpected GFS batch");
+      return Response.json(Array.from({ length: coordinateCount(url) }, (_, index) => {
+        const row = combinedEntry(date);
+        const indexInCoverage = siteIndices.indexOf(start + index);
+        const morning = indexInCoverage >= 0 && indexInCoverage < morningCount;
+        const evening = morningCount === 10 && indexInCoverage >= 10;
+        Object.assign(row.hourly, {
+          cloud_cover_low: [...(morning ? [75, 78, 80, 76] : [null, null, null, 76]),
+            ...(evening ? [75, 78, 80] : [null, null, null])],
+        });
+        if (strongerWind) Object.assign(row.hourly, { wind_speed_10m: TIME.map(() => 5) });
+        return row;
+      }));
+    }));
+    const countMorning = (snapshot: { sites: Record<string, { morning: { score: number | null } }> }) =>
+      Object.values(snapshot.sites).filter(site => Number.isFinite(site.morning.score)).length;
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const previous = await (await GET(request(query))).json();
+      expect(countMorning(previous)).toBe(36);
+      expect(previous).toMatchObject({
+        surface: { availableSites: 0 },
+        pressure: { receivedSites: 54, availableSites: 0 },
+      });
+
+      morningCount = 10;
+      vi.advanceTimersByTime(61_000);
+      const refresh = await GET(request(query + "&refresh=1"));
+      expect(refresh.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      const retained = await refresh.json();
+      expect(retained).toMatchObject({
+        stale: true, generatedAt: previous.generatedAt, provenance: previous.provenance,
+        coverageFallback: { scoredSites: { morning: 10, evening: 26 } },
+      });
+      expect(retained.sites).toEqual(previous.sites);
+
+      morningCount = 36;
+      strongerWind = true;
+      vi.advanceTimersByTime(61_000);
+      const recovered = await (await GET(request(query + "&refresh=1"))).json();
+      expect(countMorning(recovered)).toBe(36);
+      expect(recovered.coverageFallback).toBeUndefined();
+      expect(recovered.generatedAt).not.toBe(previous.generatedAt);
+      expect(CLOUD_SEA_SITES.some(({ id }) =>
+        Number.isFinite(previous.sites[id].morning.score) &&
+        Number.isFinite(recovered.sites[id].morning.score) &&
+        recovered.sites[id].morning.score < previous.sites[id].morning.score)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(path.join(directory, `cloudsea-${date}-gfs.json`)).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("does not replace the same-date disk batch when a pressure receipt gain masks lost ground coverage", async () => {
+    const date = "2026-12-05";
+    const query = `date=${date}&model=gfs`;
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-crossed-coverage-"));
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let crossed = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (crossed && url.searchParams.get("models") === "ncep_gfs013") {
+        return Response.json({}, { status: 503 });
+      }
+      const firstLatitude = url.searchParams.get("latitude")?.split(",")[0];
+      const batch = [0, 18, 36].findIndex(index => firstLatitude === String(CLOUD_SEA_SITES[index].latitude));
+      const rows = Array.from({ length: coordinateCount(url) }, (_, index) => {
+        if (crossed && batch < 2) return pressureEntry(date);
+        return !crossed && batch === 0 && index === 0 ? missingPressureEntry(date) : combinedEntry(date);
+      });
+      return Response.json(rows);
+    }));
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const previous = await (await GET(request(query))).json();
+      expect(previous).toMatchObject({ surface: { availableSites: 54 }, pressure: { receivedSites: 53 } });
+
+      crossed = true;
+      vi.advanceTimersByTime(61_000);
+      vi.resetModules();
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      const refresh = await restarted(request(query + "&refresh=1"));
+      expect(refresh.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      const retained = await refresh.json();
+      expect(retained).toMatchObject({
+        stale: true, generatedAt: previous.generatedAt, provenance: previous.provenance,
+        coverageFallback: { surfaceAvailableSites: 18, pressureReceivedSites: 54 },
+      });
+      expect(retained.sites).toEqual(previous.sites);
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(path.join(directory, `cloudsea-${date}-gfs.json`)).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("accepts a physically ambiguous new profile when the underlying hours remain complete", async () => {
+    const date = "2026-12-05";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let clearProfile = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      return Response.json(Array.from({ length: coordinateCount(url) }, () => {
+        const row = combinedEntry(date);
+        if (clearProfile) for (const level of PRESSURE_LEVELS) {
+          Object.assign(row.hourly, { [`cloud_cover_${level}hPa`]: TIME.map(() => 10) });
+        }
+        return row;
+      }));
+    }));
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const query = `date=${date}&model=icon`;
+    const before = await (await GET(request(query))).json();
+    const id = CLOUD_SEA_SITES[0].id;
+    expect(before.sites[id].morning.score).not.toBeNull();
+    clearProfile = true;
+    vi.advanceTimersByTime(61_000);
+    const independent = await (await GET(request(`date=${date}&model=gfs`))).json();
+    expect(independent.sites[id].morning.coverage).toMatchObject({ surfaceValidHours: 4, pressureHours: 4, scoreableHours: 0 });
+    expect(independent.sites[id].morning.score).toBeNull();
+    vi.advanceTimersByTime(61_000);
+    const response = await GET(request(query + "&refresh=1"));
+    const after = await response.json();
+    expect(after.surface.availableSites).toBe(before.surface.availableSites);
+    expect(after.pressure.availableSites).toBe(before.pressure.availableSites);
+    expect(after.sites[id].morning.coverage.surfaceValidHours).toBe(4);
+    expect(after.sites[id].morning.coverage.pressureHours).toBe(4);
+    expect(after.sites[id].morning.score).toBeNull();
+    expect(after.coverageFallback).toBeUndefined();
+  });
+
+  it("keeps a real zero score when its site's new surface window loses data", async () => {
+    const date = "2026-12-05";
+    const id = CLOUD_SEA_SITES[0].id;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let missing = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const first = url.searchParams.get("latitude")?.split(",")[0] === String(CLOUD_SEA_SITES[0].latitude);
+      return Response.json(Array.from({ length: coordinateCount(url) }, (_, index) => {
+        const row = combinedEntry(date);
+        if (missing && first && index === 0) {
+          Object.assign(row.hourly, { cloud_cover_low: [null, null, null, 76, 75, 78, 80] });
+        }
+        return row;
+      }));
+    }));
+    const cloudsea = await import("@/lib/cloudsea");
+    const build = cloudsea.buildCloudSeaSnapshot;
+    vi.spyOn(cloudsea, "buildCloudSeaSnapshot").mockImplementation((...args) => {
+      const snapshot = build(...args);
+      const morning = snapshot.sites[id].morning;
+      if (morning.score !== null) snapshot.sites[id].morning = { ...morning, score: 0 };
+      return snapshot;
+    });
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const query = `date=${date}&model=icon`;
+    const before = await (await GET(request(query))).json();
+    expect(before.sites[id].morning.score).toBe(0);
+    missing = true;
+    vi.advanceTimersByTime(61_000);
+    const response = await GET(request(query + "&refresh=1"));
+    const retained = await response.json();
+    expect(response.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+    expect(retained.sites[id].morning.score).toBe(0);
+    expect(retained.provenance).toEqual(before.provenance);
+    expect(retained.generatedAt).toBe(before.generatedAt);
+  });
+
+  it("keeps the complete disk snapshot when all locations return but a pressure window loses valid evidence", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-complete-"));
+    const date = "2026-12-05";
+    const file = path.join(directory, "cloudsea-" + date + "-gfs.json");
+    const query = "date=" + date + "&model=gfs";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.stubEnv("STARPHOTO_CLOUDSEA_SNAPSHOT_DIR", directory);
+    vi.stubGlobal("fetch", successfulFetch());
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const full = await (await GET(request(query))).json();
+      expect(full.pressure.availableSites).toBe(54);
+      const cloudsea = await import("@/lib/cloudsea");
+      const build = cloudsea.buildCloudSeaSnapshot;
+      vi.spyOn(cloudsea, "buildCloudSeaSnapshot").mockImplementationOnce((...args) => {
+        const result = build(...args);
+        const id = CLOUD_SEA_SITES[0].id;
+        const morning = { ...result.sites[id].morning };
+        const evening = { ...result.sites[id].evening };
+        delete (morning as Partial<typeof morning>).pressureStatus;
+        delete (evening as Partial<typeof evening>).pressureStatus;
+        return { ...result, sites: { ...result.sites, [id]: { morning, evening } } };
+      });
+      vi.advanceTimersByTime(61_000);
+      const refreshed = await GET(request(query + "&refresh=1"));
+      expect(refreshed.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+      expect(await refreshed.json()).toMatchObject({
+        stale: true, coverageFallback: { surfaceAvailableSites: 54, pressureReceivedSites: 54, pressureCompleteSites: 53 },
+      });
+      vi.resetModules();
+      const { GET: restarted } = await import("@/app/api/cloudsea/snapshot/route");
+      const cacheOnly = await restarted(request(query + "&cache_only=1"));
+      expect(cacheOnly.headers.get("X-Cloudsea-Cache")).toBe("cache-only");
+      expect(await cacheOnly.json()).toMatchObject({
+        stale: true, pressure: full.pressure, provenance: full.provenance,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(file).catch(() => undefined);
+      await rmdir(directory);
+    }
+  });
+
+  it("reports GFS surface fallback rate limiting if pressure arrived but no site has surface weather", async () => {
+    const date = "2026-12-05";
+    const provider = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("models") === "ncep_gfs013") {
+        return Response.json({ reason: "rate limit" }, { status: 429, headers: { "Retry-After": "22" } });
+      }
+      return Response.json(Array.from({ length: coordinateCount(url) }, () => pressureEntry(date)));
+    });
+    vi.stubGlobal("fetch", provider);
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const response = await GET(request("date=" + date + "&model=gfs"));
+    expect(response.status).toBe(429);
+    expect(response.headers.get("X-Weather-Limit")).toBe("temporary");
+    expect(response.headers.get("Retry-After")).toBe("22");
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("天气上游限流") });
+  });
+
   it("takes surface and pressure from the same native-grid response without a separate surface request", async () => {
     const requested: URL[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
@@ -150,6 +646,17 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(response.status).toBe(200);
     expect(body.surface.availableSites).toBe(CLOUD_SEA_SITES.length);
     expect(body.pressure.availableSites).toBe(CLOUD_SEA_SITES.length);
+    const [surfaceSource, pressureSource] = body.provenance.sourcesBySite[CLOUD_SEA_SITES[0].id];
+    expect(surfaceSource).toMatchObject({
+      provider: "Open-Meteo", model: "icon", dataset: "surface", transport: "open-meteo-api",
+      nativeGrid: { providerModel: "icon_global", latitude: 30, longitude: 120, elevationM: 400 },
+      timeZone: "Asia/Shanghai", effectiveTimes: fixtureTimes("2026-09-06"), providerRunAt: null,
+    });
+    expect(pressureSource).toMatchObject({
+      provider: "Open-Meteo", model: "icon", dataset: "pressure", transport: "open-meteo-api",
+      nativeGrid: { providerModel: "icon_global", latitude: 30, longitude: 120, elevationM: 400 },
+      timeZone: "Asia/Shanghai", effectiveTimes: fixtureTimes("2026-09-06"), providerRunAt: null,
+    });
     expect(requested).toHaveLength(3);
     for (const id of ["cs-taizijian", "cs-qianniugang", "cs-longwangshan", "cs-guniujiang", "cs-lushan", "cs-donglingshan"]) {
       const site = CLOUD_SEA_SITES.find(item => item.id === id)!;
@@ -322,6 +829,7 @@ describe("GET /api/cloudsea/snapshot", () => {
   });
 
   it("withholds an old-coordinate snapshot at the API and does not reuse it as fresh", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     const fetchMock = successfulFetch();
     vi.stubGlobal("fetch", fetchMock);
     const cloudsea = await import("@/lib/cloudsea");
@@ -337,6 +845,7 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(first.headers.get("X-Cloudsea-Cache")).toBe("degraded");
     expect((await first.json()).sites["cs-taizijian"].morning).toMatchObject({ score: null, peakScore: null, lowCloud: null });
     const firstCalls = fetchMock.mock.calls.length;
+    vi.advanceTimersByTime(61_000);
     const second = await GET(request("date=2026-09-06&model=icon"));
     expect(fetchMock.mock.calls.length).toBeGreaterThan(firstCalls);
     expect(second.headers.get("X-Cloudsea-Cache")).toBe("fresh");
@@ -474,7 +983,7 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(secondBody.refreshError).toContain("未重复请求上游");
     expect(fetchMock.mock.calls.length).toBe(callsAfterDegradedResponse);
 
-    vi.advanceTimersByTime(31_000);
+    vi.advanceTimersByTime(61_000);
     const third = await GET(request("date=2026-09-21&model=icon"));
     const thirdBody = await third.json();
     expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterDegradedResponse);
@@ -519,7 +1028,7 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(secondBody.surface.status).toBe("partial");
     expect(fetchMock.mock.calls.length).toBe(callsAfterPartial);
 
-    vi.advanceTimersByTime(31_000);
+    vi.advanceTimersByTime(61_000);
     const third = await GET(request("date=2026-09-21&model=icon"));
     const thirdBody = await third.json();
     expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterPartial);
@@ -638,7 +1147,7 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(response.status).toBe(502);
     expect(body.sites).toBeUndefined();
     expect(String(body.error)).toContain("provider unavailable");
-    expect(fetchMock).toHaveBeenCalledTimes(6); // Three bounded batches, two attempts each.
+    expect(fetchMock).toHaveBeenCalledTimes(3); // Three weighted attempts fit in this minute.
   });
 
   it("does not retry a provider 429 and forwards its Retry-After cooldown", async () => {

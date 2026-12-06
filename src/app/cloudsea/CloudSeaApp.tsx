@@ -38,6 +38,7 @@ import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
 import { selectCloudSeaWindow } from "@/lib/cloudseaWindowSelection";
+import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, describeCloudSeaCoverageFallback, type OutlookOffset } from "./CloudSeaOutlook";
 import "./cloudsea.css";
 
 const CloudSeaSiteDetail = dynamic(() => import("./CloudSeaSiteDetail"), {
@@ -114,6 +115,21 @@ interface SnapshotLoadResult {
   error?: string;
 }
 
+function snapshotIsOld(snapshot: CloudSeaSnapshot) {
+  return snapshot.stale || snapshotSourceAgeMs(snapshot.provenance) > CLOUD_SEA_SNAPSHOT_FRESH_MS;
+}
+
+async function requestOutlookDate(date: string, model: CloudSeaSnapshot["model"], cacheOnly: boolean, signal: AbortSignal) {
+  const suffix = cacheOnly ? "cache_only=1&allow_partial=1" : "refresh=0";
+  const response = await fetch("/api/cloudsea/snapshot?date=" + date + "&model=" + model + "&" + suffix, {
+    cache: "no-store",
+    signal,
+  });
+  const data = response.ok ? await response.json() as CloudSeaSnapshot : null;
+  const snapshot = data?.sites && data.date === date && data.model === model ? qualifyCloudSeaSnapshot(data) : null;
+  return { response, snapshot };
+}
+
 // Older snapshots embed coverage totals in refreshError. Replace only those
 // generated phrases with the validated counts, preserving other diagnostics.
 const embeddedCoverage = /^(?:本次)?(?:地面天气(?:仅)? \d+\/\d+ 地点窗口完整|压力层(?:仅)? \d+\/\d+ 地点(?:可用|完整(?:，收到 \d+ 个，其中 \d+ 个为部分覆盖)?))(，正在使用较早的成功快照)?$/u;
@@ -149,11 +165,52 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const [baseDate, setBaseDate] = useState(initialDate);
   const topicContext = useTopicContext(CLOUD_SEA_SITES, "cloudsea", baseDate, initialSearch);
   const model = topicContext.incoming.model ?? "gfs";
+  const nativePressureModel = model === "gfs" || model === "icon";
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "morning");
   const [range, setRange] = useState<RangeMode>(topicContext.initialRange);
   const [rawSnapshots, setSnapshots] = useState<Record<string, CloudSeaSnapshot>>(
     {},
   );
+  const [outlookSettled, setOutlookSettled] = useState<Record<string, boolean>>({});
+  const [outlookRevision, setOutlookRevision] = useState(0);
+  const [primarySettled, setPrimarySettled] = useState("");
+  const [outlookIntent, setOutlookIntent] = useState(0);
+  const [retryAt, setRetryAt] = useState(0);
+  const [cooldownNotice, setCooldownNotice] = useState<string | null>(null);
+  const cooling = Boolean(cooldownNotice);
+  const retryAtRef = useRef(0);
+  const cooldownLabel = useRef("供应商冷却中");
+  const latestSnapshots = useRef(rawSnapshots);
+  const outlookCacheReads = useRef(new Map<string, Promise<CloudSeaSnapshot | null>>());
+  const attemptedOutlook = useRef(new Set<string>());
+  const pendingOutlookRetry = useRef(new Set<string>());
+  const retriedOutlookCooldown = useRef(new Set<string>());
+  useEffect(() => { latestSnapshots.current = rawSnapshots; }, [rawSnapshots]);
+
+  const recordCooldown = useCallback((response: Response) => {
+    const value = response.headers.get("Retry-After");
+    if (response.headers.get("X-Cloudsea-Cache") === "cache-only-miss") return false;
+    if (response.status !== 429 && value === null) return false;
+    if (response.ok && response.headers.get("X-Cloudsea-Cache") === "degraded-reuse" &&
+      !response.headers.has("X-Weather-Limit")) return false;
+    const now = Date.now();
+    const seconds = value !== null && /^\d+$/.test(value) ? Number(value) * 1_000 : NaN;
+    const duration = Number.isFinite(seconds) ? seconds : Date.parse(value ?? "") - now;
+    const deadline = now + (Number.isFinite(duration) ? Math.max(1_000, duration) : 60_000);
+    if (deadline > retryAtRef.current) {
+      retryAtRef.current = deadline;
+      const source = response.headers.get("X-Weather-Limit-Source");
+      cooldownLabel.current = source === "local-storage" ? "本地取数记录暂不可用"
+        : source === "local-budget" ? "本地取数额度冷却中"
+        : source === "local-queue" ? "本地取数队列繁忙"
+        : source === "local-refresh" ? "本地刷新冷却中"
+        : "供应商冷却中";
+      setRetryAt(deadline);
+      setCooldownNotice(cooldownLabel.current);
+    }
+    return true;
+  }, []);
+
   const sourceDeadlines = useMemo(() => Object.values(rawSnapshots).flatMap((snapshot) =>
     Object.values(snapshot.provenance?.sourcesBySite ?? {}).flatMap((sources) => sources.flatMap((source) => {
       const timestamp = source.sourceFetchedAt;
@@ -163,13 +220,24 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     })),
   ), [rawSnapshots]);
   const expiryRevision = useDataExpiry(sourceDeadlines);
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = window.setTimeout(() => {
+      for (const key of pendingOutlookRetry.current) attemptedOutlook.current.delete(key);
+      pendingOutlookRetry.current.clear();
+      setCooldownNotice(null);
+    }, Math.max(0, retryAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [retryAt]);
   const snapshots = useMemo(() => {
     void expiryRevision;
-    return Object.fromEntries(Object.entries(rawSnapshots).map(([date, snapshot]) => [date, {
-      ...snapshot,
-      stale: snapshot.stale || snapshotSourceAgeMs(snapshot.provenance) > CLOUD_SEA_SNAPSHOT_FRESH_MS,
-    }]));
-  }, [rawSnapshots, expiryRevision]);
+    return Object.fromEntries(Object.entries(rawSnapshots)
+      .filter(([date, snapshot]) => snapshot.date === date && snapshot.model === model)
+      .map(([date, snapshot]) => [date, {
+        ...snapshot,
+        stale: snapshotIsOld(snapshot),
+      }]));
+  }, [rawSnapshots, expiryRevision, model]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [dataNotice, setDataNotice] = useState("");
@@ -202,14 +270,25 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   }, [baseDate, range]);
 
   const primaryDate = activeDates[0];
+  const primaryKey = model + "|" + activeDates.join("|");
+  const outlookDates = useMemo(() => CLOUD_SEA_OUTLOOK_DAYS.map((day) => shiftDate(baseDate, day.offset)), [baseDate]);
 
   const fetchSnapshots = useCallback(
     async (forceRefresh = false) => {
       const requestId = snapshotRequestIdRef.current + 1;
       snapshotRequestIdRef.current = requestId;
       snapshotControllerRef.current?.abort();
+      if (retryAtRef.current > Date.now()) {
+        snapshotControllerRef.current = null;
+        setRefreshing(false);
+        setLoading(false);
+        setDataNotice(cooldownLabel.current + "，保留现有结果。");
+        setPrimarySettled(primaryKey);
+        return;
+      }
       const controller = new AbortController();
       snapshotControllerRef.current = controller;
+      setPrimarySettled("");
       setRefreshing(forceRefresh);
       setDataNotice("");
       setLoadFailed(false);
@@ -232,7 +311,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 cache: "no-store",
                 signal: controller.signal,
               });
-              providerCooldown = response.status === 429 || response.headers.has("Retry-After");
+              providerCooldown = recordCooldown(response);
               const payload = (await response.json().catch(() => null)) as
                 | (CloudSeaSnapshot & { error?: string })
                 | null;
@@ -242,6 +321,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 }
                 snapshot = qualifyCloudSeaSnapshot(payload);
                 lastError = undefined;
+                if (snapshot.coverageFallback) break;
                 const pressureComplete = hasCompleteCloudSeaCoverage(
                   snapshot.pressure,
                   CLOUD_SEA_SITES.length,
@@ -276,7 +356,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           }
           results.push({ date, snapshot, error: lastError });
           if (providerCooldown) {
-            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: "天气供应商冷却中，未继续请求后续日期" });
+            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期" });
             break;
           }
         }
@@ -343,10 +423,11 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           snapshotControllerRef.current = null;
           setLoading(false);
           setRefreshing(false);
+          setPrimarySettled(primaryKey);
         }
       }
     },
-    [activeDates, model],
+    [activeDates, model, primaryKey, recordCooldown],
   );
 
   useEffect(() => {
@@ -361,6 +442,76 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       snapshotControllerRef.current = null;
     };
   }, [fetchSnapshots]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const reads = new Map<string, Promise<CloudSeaSnapshot | null>>();
+    outlookCacheReads.current = reads;
+    for (const date of outlookDates) {
+      const key = model + "|" + date;
+      const current = latestSnapshots.current[date];
+      if (current?.date === date && current.model === model && !snapshotIsOld(current)) {
+        reads.set(key, Promise.resolve(current));
+        continue;
+      }
+      const pending = Promise.resolve().then(async () => {
+        if (controller.signal.aborted) return null;
+        const result = await requestOutlookDate(date, model, true, controller.signal).catch(() => null);
+        if (controller.signal.aborted || !result?.snapshot) return null;
+        const snapshot = result.snapshot;
+        setSnapshots((previous) => {
+          const current = previous[date];
+          if (current?.date === date && current.model === model &&
+            (!snapshotIsOld(current) || snapshotIsOld(snapshot))) return previous;
+          return { ...previous, [date]: snapshot };
+        });
+        return snapshot;
+      });
+      reads.set(key, pending);
+    }
+    return () => controller.abort();
+  }, [model, outlookDates, outlookRevision]);
+
+  useEffect(() => {
+    if (primarySettled !== primaryKey || loading || refreshing) return;
+    const controller = new AbortController();
+    const readOutlook = async () => {
+      for (const date of outlookDates) {
+        if (controller.signal.aborted) return;
+        const key = model + "|" + date;
+        const snapshot = latestSnapshots.current[date];
+        if (snapshot?.date === date && snapshot.model === model && !snapshotIsOld(snapshot)) continue;
+        const cached = await outlookCacheReads.current.get(key);
+        if (controller.signal.aborted) return;
+        if (cached && !snapshotIsOld(cached)) continue;
+        // Cache reads only inspect local data. Ordinary reads wait for the selected date
+        // and count as attempted even if a later selection cancels the pending response.
+        if (nativePressureModel && !activeDates.includes(date) &&
+          !attemptedOutlook.current.has(key) && retryAtRef.current <= Date.now()) {
+          attemptedOutlook.current.add(key);
+          const result = await requestOutlookDate(date, model, false, controller.signal).catch(() => null);
+          if (controller.signal.aborted) return;
+          if (result?.snapshot) {
+            const accepted = result.snapshot;
+            setSnapshots((previous) => ({ ...previous, [date]: accepted }));
+          }
+          if (result) {
+            const limited = recordCooldown(result.response);
+            if (limited && (!result.snapshot || snapshotIsOld(result.snapshot)) &&
+              !retriedOutlookCooldown.current.has(key)) {
+              pendingOutlookRetry.current.add(key);
+              retriedOutlookCooldown.current.add(key);
+            } else if (!limited && result.snapshot && !snapshotIsOld(result.snapshot)) {
+              retriedOutlookCooldown.current.delete(key);
+            }
+          }
+        }
+        setOutlookSettled((previous) => previous[key] ? previous : { ...previous, [key]: true });
+      }
+    };
+    void readOutlook();
+    return () => controller.abort();
+  }, [activeDates, cooling, loading, model, nativePressureModel, outlookDates, outlookRevision, primaryKey, primarySettled, recordCooldown, refreshing]);
 
   const rankedSites = useMemo<RankedSite[]>(() => {
     const hasData = activeDates.some((date) => Boolean(snapshots[date]));
@@ -440,6 +591,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const sourceNotices = activeDates.flatMap((date) => {
     const snapshot = snapshots[date];
     if (!snapshot) return [];
+    const fallbackNotice = describeCloudSeaCoverageFallback(snapshot);
+    if (fallbackNotice) return [dateLabel(date) + "：旧数据 · 仅供参考。 " + fallbackNotice];
     const age = snapshotSourceAgeMs(snapshot.provenance);
     if (!Number.isFinite(age)) return [`${dateLabel(date)}：天气来源时间待核，仅供参考`];
     return age > CLOUD_SEA_SNAPSHOT_FRESH_MS
@@ -511,6 +664,53 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
 
   usePublishTopicContext("/cloudsea", CLOUD_SEA_SITES, "cloudsea", selectedSiteId, pickedPoint, selectedContext?.dateKey ?? primaryDate, phase, topicContext.incoming, topicContext.preservedDate, model);
 
+  const changeRange = (next: RangeMode) => {
+    topicContext.acceptDate();
+    setRange(next);
+  };
+  const openOutlook = (offset: OutlookOffset, siteId?: string) => {
+    changeRange(offset);
+    if (siteId) {
+      handleSelectSite(siteId);
+    } else {
+      if (range === offset && !loading && !snapshots[shiftDate(baseDate, offset)]) void fetchSnapshots();
+    }
+    setOutlookIntent((value) => value + 1);
+    requestAnimationFrame(() => {
+      const anchor = mobile ? ".cloudsea-root .mobile-data-sheet" : ".cloudsea-root .cloudsea-sidebar-header";
+      document.querySelector(anchor)?.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const retryOutlook = () => {
+    if (cooling) return;
+    for (const date of outlookDates) {
+      if (snapshots[date]) continue;
+      const key = model + "|" + date;
+      attemptedOutlook.current.delete(key);
+    }
+    setOutlookSettled({});
+    setOutlookRevision((value) => value + 1);
+    if (activeDates.length === 1 && outlookDates.includes(primaryDate) && !snapshots[primaryDate] && !loading) {
+      void fetchSnapshots();
+    }
+  };
+  const outlook = (
+    <CloudSeaOutlook
+      days={CLOUD_SEA_OUTLOOK_DAYS.map((day, index) => {
+        const date = outlookDates[index];
+        return { ...day, date, snapshot: snapshots[date] ?? (outlookSettled[model + "|" + date] ? null : undefined) };
+      })}
+      phase={phase}
+      model={model}
+      range={range}
+      threshold={scoreThreshold}
+      cooling={cooldownNotice}
+      onDate={openOutlook}
+      onSite={openOutlook}
+      onRetry={nativePressureModel ? retryOutlook : undefined}
+    />
+  );
+
   return (
     <div className="cloudsea-root app-shell">
       <TopicMapSearch sites={CLOUD_SEA_SITES}
@@ -553,7 +753,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 type="button"
                 aria-pressed={range === option.value}
                 className={range === option.value ? "active" : ""}
-                onClick={() => { topicContext.acceptDate(); setRange(option.value); }}
+                onClick={() => changeRange(option.value)}
                 title={option.hint}
               >
                 {rangeOptionLabel(option, baseDate)}
@@ -565,14 +765,14 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             type="button"
             className="cloudsea-refresh"
             onClick={() => void fetchSnapshots(true)}
-            disabled={refreshing}
+            disabled={refreshing || cooling}
             title="强制更新最新云海条件数据"
           >
             <RefreshCw
               size={14}
               className={refreshing ? "is-spinning" : ""}
             />
-            <span>{refreshing ? "正在计算..." : "更新数据"}</span>
+            <span>{refreshing ? "正在计算..." : cooling ? "冷却中" : "更新数据"}</span>
           </button>
         </div>
       </ProductHeader>
@@ -580,6 +780,15 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       {topicContext.dateNotice ? <p role="status" className="location-transfer-notice">{topicContext.dateNotice}</p> : null}
 
 
+      {!nativePressureModel ? <div className="cloudsea-model-compatibility">
+        <p>当前 {model.toUpperCase()} 模型不提供评分所需的单一原生格压力层证据。</p>
+        <button type="button" onClick={() => {
+          const target = new URL(window.location.href);
+          target.searchParams.set("model", "gfs");
+          window.location.assign(target.href);
+        }}>用 GFS 比较山峰</button>
+      </div> : null}
+      <div className="cloudsea-outlook-strip">{outlook}</div>
       <details className="cloudsea-beta-banner forecast-method-note">
         <summary>{model.toUpperCase()} 模型 · 条件指数，非实测概率</summary>
         <p>
@@ -679,6 +888,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                   type="button"
                   className="cloudsea-refresh"
                   onClick={() => void fetchSnapshots(true)}
+                  disabled={cooling}
                   style={{ margin: "0 auto" }}
                 >
                   <RefreshCw size={14} /> 重新获取数据
@@ -794,6 +1004,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : dateLabel(primaryDate)}`}
           status={visibleDataNotice}
           previewStatus={previewStatus}
+          selectionKey={outlookIntent ? "outlook-" + outlookIntent : null}
           collapseToPeek
         >{(level) => <>
           {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近云海目录山峰">

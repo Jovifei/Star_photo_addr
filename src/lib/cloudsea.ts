@@ -159,6 +159,14 @@ export interface CloudSeaSnapshot {
   source: string;
   stale: boolean;
   refreshError?: string;
+  coverageFallback?: {
+    attemptedAt: string;
+    surfaceAvailableSites: number;
+    pressureReceivedSites: number;
+    pressureCompleteSites: number;
+    scoredSites?: { morning: number; evening: number };
+    cause?: string;
+  };
   surface?: CloudSeaSurfaceSummary;
   pressure?: CloudSeaPressureSummary;
   sites: Record<string, CloudSeaSiteScore>;
@@ -1023,12 +1031,33 @@ export function buildCloudSeaSnapshot(
       sourcesBySite: Object.fromEntries(CLOUD_SEA_SITES.map((site) => {
         const surface = weatherByDate[date]?.[site.id] ?? weatherByDate[date]?.[site.name];
         const pressureSource = pressureBySite[site.id];
+        const surfaceGrid = surface?.sourceGrid;
+        const knownSurfaceGrid = surfaceGrid &&
+          ((model === "gfs" && ["ncep_gfs025", "ncep_gfs013"].includes(surfaceGrid.providerModel)) ||
+            (model === "icon" && surfaceGrid.providerModel === "icon_global")) &&
+          Number.isFinite(surfaceGrid.latitude) && Math.abs(surfaceGrid.latitude) <= 90 &&
+          Number.isFinite(surfaceGrid.longitude) && Math.abs(surfaceGrid.longitude) <= 180 &&
+          Number.isFinite(surfaceGrid.elevation);
+        const surfaceFields = ["cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "relative_humidity_2m", "wind_speed_10m", "precipitation"] as const;
+        const surfaceTimes = surface?.time.filter((time, index) => time.startsWith(`${date}T`) &&
+          surfaceFields.every(field => isValidProviderValue(field, surface[field]?.[index])));
+        const pressureTimes = pressureSource?.hourly.filter(hour => hour.time.startsWith(`${date}T`) &&
+          hasUsablePressureProfile(pressureProfileAt(pressureSource, hour.time, hour.epochSeconds))).map(hour => hour.time);
         // Omitted data sets belong to coverage, not to an invented source
         // timestamp. A PRESENT source with an invalid timestamp still
         // contributes an invalid provenance entry and fails freshness closed.
         return [site.id, [
-          ...(surface ? [snapshotSourceTime("surface", model, surface.sourceFetchedAt)] : []),
-          ...(pressureSource ? [snapshotSourceTime("pressure", pressureSource.model, pressureSource.fetchedAt)] : []),
+          ...(surface ? [{ ...snapshotSourceTime("surface", model, surface.sourceFetchedAt),
+            ...(knownSurfaceGrid && surfaceGrid ? { nativeGrid: {
+              providerModel: surfaceGrid.providerModel, latitude: surfaceGrid.latitude,
+              longitude: surfaceGrid.longitude, elevationM: surfaceGrid.elevation,
+            } } : {}), effectiveTimes: surfaceTimes }] : []),
+          ...(pressureSource ? [{ ...snapshotSourceTime("pressure", pressureSource.model, pressureSource.fetchedAt),
+            ...(pressureSource.verticalReference === "native-grid-v2" && Number.isFinite(pressureSource.nativeGridElevationM)
+              ? { nativeGrid: { providerModel: pressureSource.providerModel ?? null,
+                latitude: pressureSource.modelLatitude ?? null, longitude: pressureSource.modelLongitude ?? null,
+                elevationM: pressureSource.nativeGridElevationM ?? null } } : {}),
+            effectiveTimes: pressureTimes }] : []),
         ]];
       })),
     },

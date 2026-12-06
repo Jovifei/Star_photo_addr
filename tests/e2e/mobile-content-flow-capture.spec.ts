@@ -34,7 +34,7 @@ test("完整应用手机/平板/横屏/桌面截图证据", async ({ page }, inf
     await page.setViewportSize({ width, height });
     await page.goto("/?overlay=forecast-cloud&view=combined");
     await expect(page.locator(".leaflet-container")).toHaveAttribute("data-map-zoom", /\d+/, { timeout: 15_000 });
-    await expect(page.locator(".map-setup")).toHaveClass(/hidden/, { timeout: 15_000 });
+    await expect(page.locator(".map-setup")).toHaveAttribute("aria-hidden", "true", { timeout: 15_000 });
     await waitForMapPaint();
     await expect.poll(() => page.locator(".map-setup").evaluate((node) => Number(getComputedStyle(node).opacity))).toBeLessThan(0.01);
     await shot(`home-${width}x${height}`);
@@ -43,7 +43,7 @@ test("完整应用手机/平板/横屏/桌面截图证据", async ({ page }, inf
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/?overlay=forecast-cloud&view=combined");
   await expect(page.locator(".leaflet-container")).toHaveAttribute("data-map-zoom", /\d+/, { timeout: 15_000 });
-  await expect(page.locator(".map-setup")).toHaveClass(/hidden/, { timeout: 15_000 });
+  await expect(page.locator(".map-setup")).toHaveAttribute("aria-hidden", "true", { timeout: 15_000 });
   await waitForMapPaint();
   await expect.poll(() => page.locator(".map-setup").evaluate((node) => Number(getComputedStyle(node).opacity))).toBeLessThan(0.01);
   await shot("home-390-top");

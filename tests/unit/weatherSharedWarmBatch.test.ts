@@ -82,6 +82,7 @@ describe("shared prewarmed weather batches", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { fetchFinderWeatherRange, fetchFireGlowWeather } = await import("@/lib/stargazingFinderWeather");
     await fetchFinderWeatherRange([date], new AbortController().signal, true, "best_match");
+    vi.advanceTimersByTime(61_000);
     await fetchFireGlowWeather(date, new AbortController().signal, true, "icon");
     expect(fetchMock).toHaveBeenCalledTimes(Math.ceil(FINDER_LOCATIONS.length / 24) * 2);
     expect(new Set(fetchMock.mock.calls.map(([url]) => new URL(url).searchParams.get("models"))))
@@ -98,6 +99,7 @@ describe("shared prewarmed weather batches", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { fetchFinderWeatherRange, fetchFireGlowWeather } = await import("@/lib/stargazingFinderWeather");
     const finder = (await fetchFinderWeatherRange([night], new AbortController().signal, true, "best_match"))[night]!;
+    vi.advanceTimersByTime(61_000);
     const glow = await fetchFireGlowWeather(today, new AbortController().signal, true, "best_match");
     expect(fetchMock).toHaveBeenCalledTimes(Math.ceil(FINDER_LOCATIONS.length / 24) * 2);
     expect(finder.data[FINDER_LOCATIONS[0]!.id]!.hourly!.time[0]).toBe(`${night}T07:00`);

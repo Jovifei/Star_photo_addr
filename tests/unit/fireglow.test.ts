@@ -71,6 +71,26 @@ describe("scoreFireGlowSite", () => {
     expect(result.evening.peakTime).toBe("19:00");
   });
 
+  it("records the mean of eligible hours without changing the peak or scoring rain", () => {
+    const date = "2026-08-22";
+    const clear = { time: date + "T19:00", low: 5, mid: 10, high: 10 };
+    const clouds = { time: date + "T19:30", low: 5, mid: 40, high: 55 };
+    const rain = { time: date + "T19:15", low: 5, mid: 40, high: 55, precip: 1 };
+    const first = scoreFireGlowSite(SITE, recordWithHours([clear]), date).evening;
+    const second = scoreFireGlowSite(SITE, recordWithHours([clouds]), date).evening;
+    expect(first.meanScore).toBe(first.score);
+    expect(second.meanScore).toBe(second.score);
+    expect(first.score).not.toBeNull();
+    expect(second.score).not.toBeNull();
+    expect(first.score).not.toBe(second.score);
+    const mixed = scoreFireGlowSite(SITE, recordWithHours([clear, rain, clouds]), date).evening;
+    const max = Math.max(first.score!, second.score!);
+    expect(mixed.score).toBe(max);
+    expect(mixed.meanScore).toBeLessThan(max);
+    expect(Math.abs(mixed.meanScore! - (first.score! + second.score!) / 2)).toBeLessThanOrEqual(1);
+    expect(scoreFireGlowSite(SITE, recordWithHours([rain]), date).evening.meanScore).toBeUndefined();
+  });
+
   it("withholds a score for impossible normalized cloud or precipitation inputs", () => {
     for (const bad of [{ low: -50 }, { high: 101 }, { precip: -1 }, { gust: -1 }, { visibility: -1 }]) {
       const record = recordWithHours([{ time: "2026-08-22T19:00", low: 5, mid: 40, high: 55, ...bad }]);

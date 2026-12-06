@@ -5,7 +5,8 @@ import {
   lightPollutionTemplateError,
   materializeLightPollutionTile,
 } from "@/lib/lightPollution";
-import { OPEN_METEO_FORECAST_URL, applyOpenMeteoApiKey, openMeteoModelParameter, withOpenMeteoProviderSlot, currentOpenMeteoRateLimit, noteOpenMeteoRateLimit } from "@/lib/forecast";
+import { OPEN_METEO_FORECAST_URL, applyOpenMeteoApiKey, openMeteoModelParameter, currentOpenMeteoRateLimit } from "@/lib/forecast";
+import { requestOpenMeteo } from "@/lib/openMeteoQuota";
 import { DEFAULT_HEALTH_MODEL, SCORING_REQUIRED_SERIES, missingScoringSeries } from "@/lib/forecastPolicy";
 import type { ForecastModel } from "@/lib/types";
 import { TimedCache } from "@/lib/serverCache";
@@ -195,15 +196,11 @@ async function probeWeather(checkedAt: string, model: ForecastModel): Promise<Da
     if (providerModel) url.searchParams.set("models", providerModel);
     applyOpenMeteoApiKey(url.searchParams);
     // Same provider circuit as single-point and Finder requests. Never bypass 429.
-    const response = await withOpenMeteoProviderSlot(() => fetch(url.toString(), {
+    const response = await requestOpenMeteo(url.toString(), {
       signal: controller.signal, cache: "no-store", headers: { Accept: "application/json" },
-    }));
-    if (response.status === 429) {
-      const payload = await response.clone().json().catch(() => null);
-      throw noteOpenMeteoRateLimit(response.headers.get("Retry-After"), typeof payload?.reason === "string" ? payload.reason : "");
-    }
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const payload = (await response.json()) as { hourly?: Record<string, unknown> } | null;
+    const payload = response.data as { hourly?: Record<string, unknown> } | null;
     const capabilities = assessWeatherCapabilities(payload?.hourly);
     if (capabilities.missingScoringFields.length) {
       return {
