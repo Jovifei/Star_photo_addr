@@ -96,6 +96,7 @@
     overflow: visible;
   }
   .workspace-commandbar .search-only-row { grid-template-columns: minmax(0, 1fr) 48px 48px; gap: 4px; }
+  .workspace-commandbar .suggestions { top: calc(100% + 6px); bottom: auto; }
   .workspace-commandbar .search-box,
   .workspace-commandbar .search-box input { height: 48px; min-height: 48px; }
   .workspace-commandbar .locate-button,
@@ -403,12 +404,13 @@
 }
 
 @media (max-width: 1199px) and (max-height: 520px) {
-  .app-shell.cloudsea-root {
+  .app-shell:is(.cloudsea-root, .fireglow-root) {
     overflow-x: hidden;
     overflow-y: auto;
     scroll-padding-top: var(--product-navigation-height, 56px);
   }
-  .cloudsea-root .cloudsea-body {
+  .cloudsea-root .cloudsea-body,
+  .fireglow-root .fireglow-workspace {
     flex: 0 0 220px;
     min-height: 220px;
   }

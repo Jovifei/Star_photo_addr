@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./offline-test.js";
+import { replyToColdTopicCache } from "./cold-topic-cache.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 import { CLOUD_SEA_SITES } from "../../src/lib/cloudseaSites";
 import { CLOUD_SEA_SCORE_VERSION, conditionLevelFor } from "../../src/lib/cloudsea";
@@ -474,7 +475,7 @@ test("mobile map retry keeps the alert until the same tile loads", async ({ page
   });
   let weatherRequests = 0;
   await page.route("**/api/cloudsea/snapshot**", (route) => {
-    weatherRequests++;
+    if (new URL(route.request().url()).searchParams.get("date") === body.date) weatherRequests++;
     return route.fulfill({ json: {
       ...body, generatedAt: acquiredAt,
       pressureQualitySchema: "pressure-provider-issues-v1",
@@ -694,7 +695,7 @@ test("fully received partial pressure does not trigger a duplicate request befor
   const response = partialPressureSnapshot(date);
   let requests = 0;
   await page.route("**/api/cloudsea/snapshot**", route => {
-    requests += 1;
+    if (new URL(route.request().url()).searchParams.get("date") === date) requests += 1;
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(response) });
   });
   await mockMapTiles(page);
@@ -712,10 +713,11 @@ for (const [label, received, surfaceAvailable] of [
   ["partial surface coverage", 54, 53],
  ] as const) {
   test(`${label} still receives the existing retry`, async ({ page }) => {
-    const response = partialPressureSnapshot(shanghaiDateKey(), received, surfaceAvailable);
+    const date = shanghaiDateKey();
+    const response = partialPressureSnapshot(date, received, surfaceAvailable);
     let requests = 0;
     await page.route("**/api/cloudsea/snapshot**", route => {
-      requests += 1;
+      if (new URL(route.request().url()).searchParams.get("date") === date) requests += 1;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(response) });
     });
     await mockMapTiles(page);
@@ -730,8 +732,9 @@ test("a transient cloudsea request failure still receives its existing retry", a
   const body = snapshot(date, { score: 22 });
   let requests = 0;
   await page.route("**/api/cloudsea/snapshot**", route => {
-    requests += 1;
-    return route.fulfill(requests === 1
+    const active = new URL(route.request().url()).searchParams.get("date") === date;
+    if (active) requests += 1;
+    return route.fulfill(active && requests === 1
       ? { status: 502, contentType: "application/json", body: JSON.stringify({ error: "temporary" }) }
       : { status: 200, contentType: "application/json", body: JSON.stringify(body) });
   });
@@ -800,12 +803,20 @@ test("CloudSea stale partial snapshot remains explicitly old despite retaining e
 test("CloudSea shows a pending load, respects cooldown and preserves the selected point on recovery", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "mobile loading state");
   const date = shanghaiDateKey();
+  await page.clock.install({ time: new Date() });
   const requests: string[] = [];
+  const weatherDates: string[] = [];
   let release = () => {};
   const initialResponse = new Promise<void>(resolve => { release = resolve; });
   await mockMapTiles(page);
   await page.route("**/api/cloudsea/snapshot**", async route => {
-    requests.push(new URL(route.request().url()).searchParams.get("refresh") ?? "");
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
+    const params = new URL(route.request().url()).searchParams;
+    const requestedDate = params.get("date") ?? "";
+    weatherDates.push(requestedDate);
+    if (requestedDate !== date) return route.fulfill({ json: partialPressureSnapshot(requestedDate) });
+    requests.push(params.get("refresh") ?? "");
     if (requests.length === 1) {
       await initialResponse;
       await route.fulfill({ status: 429, headers: { "Retry-After": "60" }, json: { error: "天气供应商冷却中" } });
@@ -827,8 +838,12 @@ test("CloudSea shows a pending load, respects cooldown and preserves the selecte
   await sheet.getByRole("button", { name: "展开数据面板" }).click();
   await expect(sheet.locator(".mobile-data-sheet-status")).toContainText("天气供应商冷却中");
   expect(requests).toEqual(["0"]);
-
-  await page.locator(".cloudsea-refresh").first().click();
+  expect(weatherDates).toEqual([date]);
+  const refresh = page.locator(".cloudsea-refresh").first();
+  await expect(refresh).toBeDisabled();
+  await page.clock.fastForward(61_000);
+  await expect(refresh).toBeEnabled();
+  await refresh.click();
   await expect(conclusion).toHaveText("条件指数 22/100 · 窗口平均");
   await expect(sheet.locator(".mobile-data-sheet-location")).toHaveText("临安太子尖");
   await expect(sheet).toHaveAttribute("data-level", "half");

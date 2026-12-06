@@ -788,278 +788,280 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           window.location.assign(target.href);
         }}>用 GFS 比较山峰</button>
       </div> : null}
-      <div className="cloudsea-outlook-strip">{outlook}</div>
-      <details className="cloudsea-beta-banner forecast-method-note">
-        <summary>{model.toUpperCase()} 模型 · 条件指数，非实测概率</summary>
-        <p>
-        Beta · 条件指数综合 Open-Meteo {model.toUpperCase()} surface 天气与压力层数值模式剖面；云底/云顶、山顶相对层位和逆温均为模式推导，不是探空或现场仪器实测，也不是实拍样本校准的事件概率。
-        </p>
-      </details>
-      <main
-        className="cloudsea-body"
-        data-inspector-open={selectedSite ? "true" : "false"}
-      >
-        <div className="cloudsea-map-pane">
-          <CloudSeaMap
-            initialView={initialMapView}
-            rankedSites={rankedSites}
-            selectedSiteId={selectedSiteId}
-            pickedPoint={pickedPoint}
-            onBasemapReady={() => setBasemapReady(true)}
-            onMapReady={mapFocus.setMap}
-            levelColors={LEVEL_COLORS}
-            unknownMarkerColor={UNKNOWN_MARKER_COLOR}
-            onSelect={(id) => { setPickedPoint(null); setSelectedSiteId(id); }}
-            onPick={(point) => { setSelectedSiteId(null); setPickedPoint(point); }}
-          />
-          <BasemapPreview {...initialMapView} ready={basemapReady} />
+      <div className="topic-short-workspace">
+        <div className="cloudsea-outlook-strip">{outlook}</div>
+        <details className="cloudsea-beta-banner forecast-method-note">
+          <summary>{model.toUpperCase()} 模型 · 条件指数，非实测概率</summary>
+          <p>
+          Beta · 条件指数综合 Open-Meteo {model.toUpperCase()} surface 天气与压力层数值模式剖面；云底/云顶、山顶相对层位和逆温均为模式推导，不是探空或现场仪器实测，也不是实拍样本校准的事件概率。
+          </p>
+        </details>
+        <main
+          className="cloudsea-body"
+          data-inspector-open={selectedSite ? "true" : "false"}
+        >
+          <div className="cloudsea-map-pane">
+            <CloudSeaMap
+              initialView={initialMapView}
+              rankedSites={rankedSites}
+              selectedSiteId={selectedSiteId}
+              pickedPoint={pickedPoint}
+              onBasemapReady={() => setBasemapReady(true)}
+              onMapReady={mapFocus.setMap}
+              levelColors={LEVEL_COLORS}
+              unknownMarkerColor={UNKNOWN_MARKER_COLOR}
+              onSelect={(id) => { setPickedPoint(null); setSelectedSiteId(id); }}
+              onPick={(point) => { setSelectedSiteId(null); setPickedPoint(point); }}
+            />
+            <BasemapPreview {...initialMapView} ready={basemapReady} />
 
-        </div>
-
-        <aside className="cloudsea-sidebar">
-          <div className="cloudsea-sidebar-header">
-            <h2>
-              {phase === "morning"
-                ? "晨间云海推荐榜"
-                : "傍晚云海推荐榜"}
-            </h2>
-            <span>
-              {range === 3 ? "三日最优" : dateLabel(primaryDate)} ·{" "}
-              ≥{scoreThreshold}分 {filteredRankedSites.length} 处名山
-            </span>
           </div>
-          <ScoreThresholdControl
-            value={scoreThreshold}
-            count={filteredRankedSites.length}
-            label="云海推荐门槛"
-            testId="cloudsea-score-threshold"
-            onChange={setScoreThreshold}
-          />
-          {visibleDataNotice ? (
-            <div
-              className="cloudsea-beta-banner cloudsea-evidence-status"
-              data-testid="cloudsea-evidence-status"
-              role="status"
-            >
-              数据状态 · {visibleDataNotice}
-            </div>
-          ) : null}
 
-          <div className="cloudsea-site-list">
-            {loading && rankedSites.length === 0 ? (
+          <aside className="cloudsea-sidebar">
+            <div className="cloudsea-sidebar-header">
+              <h2>
+                {phase === "morning"
+                  ? "晨间云海推荐榜"
+                  : "傍晚云海推荐榜"}
+              </h2>
+              <span>
+                {range === 3 ? "三日最优" : dateLabel(primaryDate)} ·{" "}
+                ≥{scoreThreshold}分 {filteredRankedSites.length} 处名山
+              </span>
+            </div>
+            <ScoreThresholdControl
+              value={scoreThreshold}
+              count={filteredRankedSites.length}
+              label="云海推荐门槛"
+              testId="cloudsea-score-threshold"
+              onChange={setScoreThreshold}
+            />
+            {visibleDataNotice ? (
               <div
-                style={{
-                  padding: "48px 16px",
-                  textAlign: "center",
-                  color: "var(--cs-muted)",
-                }}
+                className="cloudsea-beta-banner cloudsea-evidence-status"
+                data-testid="cloudsea-evidence-status"
+                role="status"
               >
-                <RefreshCw
-                  size={24}
-                  className="is-spinning"
-                  style={{ margin: "0 auto 12px", display: "block" }}
-                />
-                <p
+                数据状态 · {visibleDataNotice}
+              </div>
+            ) : null}
+
+            <div className="cloudsea-site-list">
+              {loading && rankedSites.length === 0 ? (
+                <div
                   style={{
-                    margin: "0 0 6px",
-                    fontSize: "14px",
-                    color: "var(--cs-text)",
-                    fontWeight: 600,
+                    padding: "48px 16px",
+                    textAlign: "center",
+                    color: "var(--cs-muted)",
                   }}
                 >
-                  正在分析 surface 水汽、低云与压力层垂直剖面...
-                </p>
-                <span style={{ fontSize: "12px", opacity: 0.8 }}>
-                  基于真实 Open-Meteo surface weather 与 pressure-level 模式数据计算条件指数
-                </span>
-              </div>
-            ) : !loading && rankedSites.length === 0 ? (
-              <div
-                style={{
-                  padding: "48px 16px",
-                  textAlign: "center",
-                  color: "var(--cs-muted)",
-                }}
-              >
-                <p style={{ margin: "0 0 12px", fontSize: "13px" }}>
-                  真实云海气象数据暂不可用，请点击重试
-                </p>
-                <button
-                  type="button"
-                  className="cloudsea-refresh"
-                  onClick={() => void fetchSnapshots(true)}
-                  disabled={cooling}
-                  style={{ margin: "0 auto" }}
+                  <RefreshCw
+                    size={24}
+                    className="is-spinning"
+                    style={{ margin: "0 auto 12px", display: "block" }}
+                  />
+                  <p
+                    style={{
+                      margin: "0 0 6px",
+                      fontSize: "14px",
+                      color: "var(--cs-text)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    正在分析 surface 水汽、低云与压力层垂直剖面...
+                  </p>
+                  <span style={{ fontSize: "12px", opacity: 0.8 }}>
+                    基于真实 Open-Meteo surface weather 与 pressure-level 模式数据计算条件指数
+                  </span>
+                </div>
+              ) : !loading && rankedSites.length === 0 ? (
+                <div
+                  style={{
+                    padding: "48px 16px",
+                    textAlign: "center",
+                    color: "var(--cs-muted)",
+                  }}
                 >
-                  <RefreshCw size={14} /> 重新获取数据
-                </button>
-              </div>
-            ) : !hasPublishedScore ? (
-              <div className="cloudsea-empty-no-score">
-                当前时段暂无可发布的云海条件指数
-              </div>
-            ) : filteredRankedSites.length === 0 ? (
-              <div className="cloudsea-empty-threshold">
-                暂无达到 ≥{scoreThreshold} 分的山峰
-              </div>
-            ) : (
-              filteredRankedSites.map(({ site, window: windowScore }) => {
-                const isSelected = site.id === selectedSiteId;
-                const level = markerLevelFor(
-                  windowScore.score,
-                  windowScore.conditionLevel,
-                );
-                const isUnknown = level === "unknown";
-                const scoreColor = isUnknown
-                  ? UNKNOWN_MARKER_COLOR
-                  : LEVEL_COLORS[level];
-                const badgeTone = positionBadgeTone(
-                  windowScore.cloudPosition,
-                );
-
-                return (
+                  <p style={{ margin: "0 0 12px", fontSize: "13px" }}>
+                    真实云海气象数据暂不可用，请点击重试
+                  </p>
                   <button
                     type="button"
-                    key={site.id}
-                    className={`cloudsea-card${isSelected ? " selected" : ""}`}
-                    onClick={() => handleSelectSite(site.id)}
+                    className="cloudsea-refresh"
+                    onClick={() => void fetchSnapshots(true)}
+                    disabled={cooling}
+                    style={{ margin: "0 auto" }}
                   >
-                    <div className="cloudsea-card-header">
-                      <div className="cloudsea-card-title">
-                        <span className="cloudsea-card-name">{site.name}</span>
-                        <span className="cloudsea-card-sub">
-                          {site.province} · 海拔 {site.altitude}m ·{" "}
-                          {site.viewpoint}
-                        </span>
-                      </div>
-                      <div className="cloudsea-card-score">
-                        <span
-                          className="cloudsea-score-badge"
-                          data-level={level}
-                          style={{ color: scoreColor }}
-                          title={isUnknown ? "窗口数据不足" : "窗口平均条件指数，不是发生概率"}
-                        >
-                          {windowScore.conditionLabel ?? "—"}
-                        </span>
-                        {isUnknown ? (
-                          <small className="cloudsea-score-state">数据不足</small>
-                        ) : <small className="cloudsea-score-state">窗口平均</small>}
-                        <span
-                          className={`cloudsea-pos-badge ${badgeTone}`}
-                        >
-                          {windowScore.positionLabel}
-                        </span>
-                      </div>
-                    </div>
-
-                    <CloudSeaWindowEvidence window={windowScore} />
-
-                    {windowScore.pressureStatus === "partial" ? (
-                      <span className="cloudsea-card-evidence">
-                        压力时次部分可用
-                      </span>
-                    ) : windowScore.pressureStatus === "unavailable" && windowScore.cloudPosition === "unknown" ? (
-                      <span className="cloudsea-card-evidence">
-                        垂直证据不足
-                      </span>
-                    ) : null}
+                    <RefreshCw size={14} /> 重新获取数据
                   </button>
-                );
-              })
-            )}
-          </div>
-          <details className="cloudsea-reference-details" data-testid="cloudsea-reference-details">
-            <summary>指数口径与色阶</summary>
-            <div className="cloudsea-legend">
-              <span className="cloudsea-legend-title">
-                云海条件指数色阶 · 点位插值
-              </span>
-              <div className="cloudsea-legend-bar">
-                {LEVEL_LABELS.map((item) => (
-                  <span
-                    key={item.level}
-                    className="cloudsea-legend-chip"
-                    style={{ backgroundColor: LEVEL_COLORS[item.level] }}
-                  >
-                    {item.range}
-                  </span>
-                ))}
-                <span
-                  className="cloudsea-legend-chip cloudsea-legend-unknown"
-                  style={{ backgroundColor: UNKNOWN_MARKER_COLOR }}
-                >
-                  数据不足
-                </span>
-              </div>
-              <p className="cloudsea-reference-note">
-                条件指数综合真实 surface 天气与 pressure-level 模式证据；云底、云顶和山顶关系不是探空或现场仪器实测，也不是实拍概率。缺失 pressure 不推断垂直层位。
-              </p>
+                </div>
+              ) : !hasPublishedScore ? (
+                <div className="cloudsea-empty-no-score">
+                  当前时段暂无可发布的云海条件指数
+                </div>
+              ) : filteredRankedSites.length === 0 ? (
+                <div className="cloudsea-empty-threshold">
+                  暂无达到 ≥{scoreThreshold} 分的山峰
+                </div>
+              ) : (
+                filteredRankedSites.map(({ site, window: windowScore }) => {
+                  const isSelected = site.id === selectedSiteId;
+                  const level = markerLevelFor(
+                    windowScore.score,
+                    windowScore.conditionLevel,
+                  );
+                  const isUnknown = level === "unknown";
+                  const scoreColor = isUnknown
+                    ? UNKNOWN_MARKER_COLOR
+                    : LEVEL_COLORS[level];
+                  const badgeTone = positionBadgeTone(
+                    windowScore.cloudPosition,
+                  );
+
+                  return (
+                    <button
+                      type="button"
+                      key={site.id}
+                      className={`cloudsea-card${isSelected ? " selected" : ""}`}
+                      onClick={() => handleSelectSite(site.id)}
+                    >
+                      <div className="cloudsea-card-header">
+                        <div className="cloudsea-card-title">
+                          <span className="cloudsea-card-name">{site.name}</span>
+                          <span className="cloudsea-card-sub">
+                            {site.province} · 海拔 {site.altitude}m ·{" "}
+                            {site.viewpoint}
+                          </span>
+                        </div>
+                        <div className="cloudsea-card-score">
+                          <span
+                            className="cloudsea-score-badge"
+                            data-level={level}
+                            style={{ color: scoreColor }}
+                            title={isUnknown ? "窗口数据不足" : "窗口平均条件指数，不是发生概率"}
+                          >
+                            {windowScore.conditionLabel ?? "—"}
+                          </span>
+                          {isUnknown ? (
+                            <small className="cloudsea-score-state">数据不足</small>
+                          ) : <small className="cloudsea-score-state">窗口平均</small>}
+                          <span
+                            className={`cloudsea-pos-badge ${badgeTone}`}
+                          >
+                            {windowScore.positionLabel}
+                          </span>
+                        </div>
+                      </div>
+
+                      <CloudSeaWindowEvidence window={windowScore} />
+
+                      {windowScore.pressureStatus === "partial" ? (
+                        <span className="cloudsea-card-evidence">
+                          压力时次部分可用
+                        </span>
+                      ) : windowScore.pressureStatus === "unavailable" && windowScore.cloudPosition === "unknown" ? (
+                        <span className="cloudsea-card-evidence">
+                          垂直证据不足
+                        </span>
+                      ) : null}
+                    </button>
+                  );
+                })
+              )}
             </div>
-          </details>
-        </aside>
+            <details className="cloudsea-reference-details" data-testid="cloudsea-reference-details">
+              <summary>指数口径与色阶</summary>
+              <div className="cloudsea-legend">
+                <span className="cloudsea-legend-title">
+                  云海条件指数色阶 · 点位插值
+                </span>
+                <div className="cloudsea-legend-bar">
+                  {LEVEL_LABELS.map((item) => (
+                    <span
+                      key={item.level}
+                      className="cloudsea-legend-chip"
+                      style={{ backgroundColor: LEVEL_COLORS[item.level] }}
+                    >
+                      {item.range}
+                    </span>
+                  ))}
+                  <span
+                    className="cloudsea-legend-chip cloudsea-legend-unknown"
+                    style={{ backgroundColor: UNKNOWN_MARKER_COLOR }}
+                  >
+                    数据不足
+                  </span>
+                </div>
+                <p className="cloudsea-reference-note">
+                  条件指数综合真实 surface 天气与 pressure-level 模式证据；云底、云顶和山顶关系不是探空或现场仪器实测，也不是实拍概率。缺失 pressure 不推断垂直层位。
+                </p>
+              </div>
+            </details>
+          </aside>
 
-        <MobileDataSheet
-          title={selectedRanked?.site.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
-          conclusion={mobileConclusion}
-          bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : dateLabel(primaryDate)}`}
-          status={visibleDataNotice}
-          previewStatus={previewStatus}
-          selectionKey={outlookIntent ? "outlook-" + outlookIntent : null}
-          collapseToPeek
-        >{(level) => <>
-          {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近云海目录山峰">
-            <p>所点坐标只用于找附近山峰；下列指数属于目录点位，不代表该坐标的预测。</p>
-            {nearby.map(({ site, distanceKm }) => {
-              const forecast = rankedSites.find((entry) => entry.site.id === site.id);
-              return <button key={site.id} type="button" onClick={() => forecast ? handleSelectSite(site.id) : mapFocus.flyTo([site.latitude, site.longitude], 8)}>
-                <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.conditionLabel ?? "数据不足"}</span>
-              </button>;
-            })}
-          </section> : null}
-          {selectedWindow ? <CloudSeaWindowEvidence window={selectedWindow} /> : null}
-          {selectedRanked && selectedWindow ? <div className="mobile-key-metrics">
-            <span>最佳层位 <strong>{selectedWindow.positionLabel}</strong></span>
-            <span>最佳时刻 <strong>{selectedWindow.peakTime ?? "—"}</strong></span>
-            <span>湿度均值 <strong>{selectedWindow.humidity != null ? `${selectedWindow.humidity}%` : "—"}</strong></span>
-            <span>风速均值 <strong>{selectedWindow.windSpeed != null ? `${selectedWindow.windSpeed}m/s` : "—"}</strong></span>
-          </div> : null}
-          {level === "full" && selectedRanked && selectedWindow ? <CloudSeaSiteDetail site={selectedRanked.site} window={selectedWindow} phase={phase} dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey} onClose={() => setSelectedSiteId(null)} /> : null}
-          {level === "full" ? <details className="mobile-sheet-explainer">
-            <summary>数据口径与地图色阶</summary>
-            <p>条件指数为窗口平均，不是发生概率；最佳时次分单列。云底、云顶和逆温由 {model.toUpperCase()} 压力层模式推导，不是现场实测。地图色面是目录点位指数插值，缺失数据不推断分数。</p>
-            <p>{LEVEL_LABELS.map((entry) => entry.range).join(" · ")} · 数据不足</p>
-          </details> : null}
-          {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="云海山峰排行">
-            <h3>{phase === "morning" ? "晨间" : "傍晚"}云海 · {range === 3 ? `三日最优 ${dateLabel(primaryDate)}—${dateLabel(activeDates[2])}` : dateLabel(primaryDate)}</h3>
-            <ScoreThresholdControl value={scoreThreshold} count={filteredRankedSites.length}
-              label="云海推荐门槛" testId="cloudsea-score-threshold" onChange={setScoreThreshold} />
-            {(level === "full" ? filteredRankedSites : filteredRankedSites.slice(0, 5)).map(({ site, window, dateKey }) => <button key={site.id} type="button" onClick={() => handleSelectSite(site.id)}>
-              <span>{site.name}</span><strong>{range === 3 ? `${dateLabel(dateKey)} · ` : ""}{window.conditionLabel ?? "数据不足"}</strong>
-            </button>)}
-            {!filteredRankedSites.length ? <p>{mobileRankingEmptyMessage}</p> : null}
-          </div> : null}
-        </>}</MobileDataSheet>
+          <MobileDataSheet
+            title={selectedRanked?.site.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
+            conclusion={mobileConclusion}
+            bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : dateLabel(primaryDate)}`}
+            status={visibleDataNotice}
+            previewStatus={previewStatus}
+            selectionKey={outlookIntent ? "outlook-" + outlookIntent : null}
+            collapseToPeek
+          >{(level) => <>
+            {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近云海目录山峰">
+              <p>所点坐标只用于找附近山峰；下列指数属于目录点位，不代表该坐标的预测。</p>
+              {nearby.map(({ site, distanceKm }) => {
+                const forecast = rankedSites.find((entry) => entry.site.id === site.id);
+                return <button key={site.id} type="button" onClick={() => forecast ? handleSelectSite(site.id) : mapFocus.flyTo([site.latitude, site.longitude], 8)}>
+                  <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.conditionLabel ?? "数据不足"}</span>
+                </button>;
+              })}
+            </section> : null}
+            {selectedWindow ? <CloudSeaWindowEvidence window={selectedWindow} /> : null}
+            {selectedRanked && selectedWindow ? <div className="mobile-key-metrics">
+              <span>最佳层位 <strong>{selectedWindow.positionLabel}</strong></span>
+              <span>最佳时刻 <strong>{selectedWindow.peakTime ?? "—"}</strong></span>
+              <span>湿度均值 <strong>{selectedWindow.humidity != null ? `${selectedWindow.humidity}%` : "—"}</strong></span>
+              <span>风速均值 <strong>{selectedWindow.windSpeed != null ? `${selectedWindow.windSpeed}m/s` : "—"}</strong></span>
+            </div> : null}
+            {level === "full" && selectedRanked && selectedWindow ? <CloudSeaSiteDetail site={selectedRanked.site} window={selectedWindow} phase={phase} dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey} onClose={() => setSelectedSiteId(null)} /> : null}
+            {level === "full" ? <details className="mobile-sheet-explainer">
+              <summary>数据口径与地图色阶</summary>
+              <p>条件指数为窗口平均，不是发生概率；最佳时次分单列。云底、云顶和逆温由 {model.toUpperCase()} 压力层模式推导，不是现场实测。地图色面是目录点位指数插值，缺失数据不推断分数。</p>
+              <p>{LEVEL_LABELS.map((entry) => entry.range).join(" · ")} · 数据不足</p>
+            </details> : null}
+            {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="云海山峰排行">
+              <h3>{phase === "morning" ? "晨间" : "傍晚"}云海 · {range === 3 ? `三日最优 ${dateLabel(primaryDate)}—${dateLabel(activeDates[2])}` : dateLabel(primaryDate)}</h3>
+              <ScoreThresholdControl value={scoreThreshold} count={filteredRankedSites.length}
+                label="云海推荐门槛" testId="cloudsea-score-threshold" onChange={setScoreThreshold} />
+              {(level === "full" ? filteredRankedSites : filteredRankedSites.slice(0, 5)).map(({ site, window, dateKey }) => <button key={site.id} type="button" onClick={() => handleSelectSite(site.id)}>
+                <span>{site.name}</span><strong>{range === 3 ? `${dateLabel(dateKey)} · ` : ""}{window.conditionLabel ?? "数据不足"}</strong>
+              </button>)}
+              {!filteredRankedSites.length ? <p>{mobileRankingEmptyMessage}</p> : null}
+            </div> : null}
+          </>}</MobileDataSheet>
 
-        {selectedRanked && !mobile ? (
-          <ResponsiveTopicDetail
-            label={`${selectedRanked.site.name}云海摄影详情`}
-            className="cloudsea-detail-layer"
-            onClose={() => setSelectedSiteId(null)}
-          >
-            <CloudSeaSiteDetail
-              site={selectedRanked.site}
-              window={selectedWindow ?? selectedRanked.window}
-              phase={phase}
-              dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey}
+          {selectedRanked && !mobile ? (
+            <ResponsiveTopicDetail
+              label={`${selectedRanked.site.name}云海摄影详情`}
+              className="cloudsea-detail-layer"
               onClose={() => setSelectedSiteId(null)}
-            />
-          </ResponsiveTopicDetail>
-        ) : selectedSite && !mobile ? <aside className="cloudsea-site-detail cloudsea-detail-pending" aria-label={`${selectedSite.name}云海摄影详情`}>
-          <button type="button" data-detail-close onClick={() => setSelectedSiteId(null)}>关闭详情</button>
-          <h2>{selectedSite.name}</h2>
-          <p role="status">{loading ? "正在读取该点位云海快照，条件指数尚未确认。" : "该点位暂无可用云海快照，条件指数未知。"}</p>
-        </aside> : null}
-      </main>
+            >
+              <CloudSeaSiteDetail
+                site={selectedRanked.site}
+                window={selectedWindow ?? selectedRanked.window}
+                phase={phase}
+                dateKey={selectedContext?.dateKey ?? selectedRanked.dateKey}
+                onClose={() => setSelectedSiteId(null)}
+              />
+            </ResponsiveTopicDetail>
+          ) : selectedSite && !mobile ? <aside className="cloudsea-site-detail cloudsea-detail-pending" aria-label={`${selectedSite.name}云海摄影详情`}>
+            <button type="button" data-detail-close onClick={() => setSelectedSiteId(null)}>关闭详情</button>
+            <h2>{selectedSite.name}</h2>
+            <p role="status">{loading ? "正在读取该点位云海快照，条件指数尚未确认。" : "该点位暂无可用云海快照，条件指数未知。"}</p>
+          </aside> : null}
+        </main>
+      </div>
       <SnapshotSourceDisclosure snapshot={selectedContext?.snapshot ?? snapshots[primaryDate]} siteId={selectedSiteId} />
     </div>
   );

@@ -137,3 +137,22 @@
   .app-shell > .product-topic-toolbar .segmented button,
   .app-shell > .product-topic-toolbar :is(.fireglow-refresh, .cloudsea-refresh) { min-height: 44px; }
 }
+
+.topic-short-workspace { display: contents; }
+
+@media (min-width: 1200px) and (max-height: 520px) {
+  .topic-short-workspace {
+    display: grid;
+    flex: 1 1 0;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(310px, 31%);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .topic-short-workspace > .forecast-method-note { grid-area: 1 / 1 / 2 / -1; }
+  .topic-short-workspace > :is(.cloudsea-body, .fireglow-workspace) { grid-area: 2 / 1; min-height: 0; }
+  .topic-short-workspace > :is(.cloudsea-outlook-strip, .fireglow-outlook-strip) {
+    grid-area: 2 / 2;
+    min-height: 0;
+    overflow: auto;
+  }
+}
