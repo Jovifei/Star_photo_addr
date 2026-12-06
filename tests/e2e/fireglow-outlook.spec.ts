@@ -105,7 +105,7 @@ test("火烧云日期前两名与同目录点位双日比较独立，点选保�
   await expect(firstCells.nth(0)).toContainText("窗口均分 68 分");
   await expect(secondCells.nth(0)).toContainText("窗口均分 —");
   const requestCount = requests.length;
-  await outlook.getByRole("combobox", { name: "第 1 个对照地点" }).selectOption(second.id);
+  await outlook.getByRole("combobox", { name: "第 2 个对照地点" }).selectOption(second.id);
   await page.getByRole("group", { name: "晨昏窗口" }).getByRole("button", { name: /朝霞/ }).click();
   await expect(secondCells.nth(1)).toContainText("当前时段无有效评分");
   await expect(secondCells.nth(1)).not.toContainText(/\d+ 分/);
