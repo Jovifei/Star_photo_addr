@@ -8,6 +8,15 @@ export interface SnapshotSourceTime {
   sourceFetchedAt: string | null;
   providerRunAt: string | null;
   observedAt: string | null;
+  transport?: string;
+  nativeGrid?: {
+    providerModel: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    elevationM: number | null;
+  };
+  timeZone?: string;
+  effectiveTimes?: string[];
 }
 export interface SnapshotProvenance {
   version: 1;

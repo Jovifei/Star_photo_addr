@@ -127,13 +127,11 @@ function lostProviderCoverage(before: CloudSeaSnapshot, after: CloudSeaSnapshot)
 }
 
 function lostWindowEvidence(before: CloudSeaWindowScore | undefined, after: CloudSeaWindowScore | undefined): boolean {
-  if (Number.isFinite(before?.score) && !Number.isFinite(after?.score)) return true;
   const previous = before?.coverage;
   const incoming = after?.coverage;
   return Boolean(previous && (
     previous.surfaceValidHours > (incoming?.surfaceValidHours ?? 0) ||
-    previous.pressureHours > (incoming?.pressureHours ?? 0) ||
-    previous.scoreableHours > (incoming?.scoreableHours ?? 0)
+    previous.pressureHours > (incoming?.pressureHours ?? 0)
   ));
 }
 
@@ -435,7 +433,11 @@ export async function GET(request: NextRequest) {
           inputs.data,
           inputs.errors,
         );
-        const tagged = { ...snapshot, providerValidationVersion: PROVIDER_VALIDATION_VERSION };
+        const tagged = { ...snapshot, providerValidationVersion: PROVIDER_VALIDATION_VERSION,
+          provenance: snapshot.provenance ? { ...snapshot.provenance, sourcesBySite: Object.fromEntries(
+            Object.entries(snapshot.provenance.sourcesBySite).map(([id, sources]) => [id,
+              sources.map(source => ({ ...source, transport: "open-meteo-api", timeZone: "Asia/Shanghai" }))]),
+          ) } : undefined };
         const coverage = presentCloudSeaSnapshot(tagged);
         const providerErrors = [...Object.values(inputs.errors), ...Object.values(inputs.surfaceErrors)];
         const cause = providerCoverageCause(providerErrors);

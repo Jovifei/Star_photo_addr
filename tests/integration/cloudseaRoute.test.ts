@@ -246,6 +246,11 @@ describe("GET /api/cloudsea/snapshot", () => {
       expect(original.surface.availableSites).toBe(54);
       expect(original.pressure.receivedSites).toBe(53);
       expect(original.pressure.availableSites).toBeLessThan(54);
+      expect(original.provenance.sourcesBySite[CLOUD_SEA_SITES[1].id][0]).toMatchObject({
+        transport: "open-meteo-api", timeZone: "Asia/Shanghai", providerRunAt: null,
+        nativeGrid: { providerModel: "ncep_gfs025", latitude: 30, longitude: 120, elevationM: 400 },
+        effectiveTimes: fixtureTimes(date),
+      });
 
       // Exercise the disk candidate and its original source age after a process restart.
       vi.resetModules();
@@ -417,6 +422,80 @@ describe("GET /api/cloudsea/snapshot", () => {
     }
   });
 
+  it("accepts a physically ambiguous new profile when the underlying hours remain complete", async () => {
+    const date = "2026-12-05";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let clearProfile = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      return Response.json(Array.from({ length: coordinateCount(url) }, () => {
+        const row = combinedEntry(date);
+        if (clearProfile) for (const level of PRESSURE_LEVELS) {
+          Object.assign(row.hourly, { [`cloud_cover_${level}hPa`]: TIME.map(() => 10) });
+        }
+        return row;
+      }));
+    }));
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const query = `date=${date}&model=icon`;
+    const before = await (await GET(request(query))).json();
+    const id = CLOUD_SEA_SITES[0].id;
+    expect(before.sites[id].morning.score).not.toBeNull();
+    clearProfile = true;
+    vi.advanceTimersByTime(61_000);
+    const independent = await (await GET(request(`date=${date}&model=gfs`))).json();
+    expect(independent.sites[id].morning.coverage).toMatchObject({ surfaceValidHours: 4, pressureHours: 4, scoreableHours: 0 });
+    expect(independent.sites[id].morning.score).toBeNull();
+    const response = await GET(request(query + "&refresh=1"));
+    const after = await response.json();
+    expect(after.surface.availableSites).toBe(before.surface.availableSites);
+    expect(after.pressure.availableSites).toBe(before.pressure.availableSites);
+    expect(after.sites[id].morning.coverage.surfaceValidHours).toBe(4);
+    expect(after.sites[id].morning.coverage.pressureHours).toBe(4);
+    expect(after.sites[id].morning.score).toBeNull();
+    expect(after.coverageFallback).toBeUndefined();
+  });
+
+  it("keeps a real zero score when its site's new surface window loses data", async () => {
+    const date = "2026-12-05";
+    const id = CLOUD_SEA_SITES[0].id;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    let missing = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const first = url.searchParams.get("latitude")?.split(",")[0] === String(CLOUD_SEA_SITES[0].latitude);
+      return Response.json(Array.from({ length: coordinateCount(url) }, (_, index) => {
+        const row = combinedEntry(date);
+        if (missing && first && index === 0) {
+          Object.assign(row.hourly, { cloud_cover_low: [null, null, null, 76, 75, 78, 80] });
+        }
+        return row;
+      }));
+    }));
+    const cloudsea = await import("@/lib/cloudsea");
+    const build = cloudsea.buildCloudSeaSnapshot;
+    vi.spyOn(cloudsea, "buildCloudSeaSnapshot").mockImplementation((...args) => {
+      const snapshot = build(...args);
+      const morning = snapshot.sites[id].morning;
+      if (morning.score !== null) snapshot.sites[id].morning = { ...morning, score: 0 };
+      return snapshot;
+    });
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const query = `date=${date}&model=icon`;
+    const before = await (await GET(request(query))).json();
+    expect(before.sites[id].morning.score).toBe(0);
+    missing = true;
+    vi.advanceTimersByTime(61_000);
+    const response = await GET(request(query + "&refresh=1"));
+    const retained = await response.json();
+    expect(response.headers.get("X-Cloudsea-Cache")).toBe("coverage-regression");
+    expect(retained.sites[id].morning.score).toBe(0);
+    expect(retained.provenance).toEqual(before.provenance);
+    expect(retained.generatedAt).toBe(before.generatedAt);
+  });
+
   it("keeps the complete disk snapshot when all locations return but a pressure window loses valid evidence", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "cloudsea-complete-"));
     const date = "2026-12-05";
@@ -491,6 +570,17 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(response.status).toBe(200);
     expect(body.surface.availableSites).toBe(CLOUD_SEA_SITES.length);
     expect(body.pressure.availableSites).toBe(CLOUD_SEA_SITES.length);
+    const [surfaceSource, pressureSource] = body.provenance.sourcesBySite[CLOUD_SEA_SITES[0].id];
+    expect(surfaceSource).toMatchObject({
+      provider: "Open-Meteo", model: "icon", dataset: "surface", transport: "open-meteo-api",
+      nativeGrid: { providerModel: "icon_global", latitude: 30, longitude: 120, elevationM: 400 },
+      timeZone: "Asia/Shanghai", effectiveTimes: fixtureTimes("2026-09-06"), providerRunAt: null,
+    });
+    expect(pressureSource).toMatchObject({
+      provider: "Open-Meteo", model: "icon", dataset: "pressure", transport: "open-meteo-api",
+      nativeGrid: { providerModel: "icon_global", latitude: 30, longitude: 120, elevationM: 400 },
+      timeZone: "Asia/Shanghai", effectiveTimes: fixtureTimes("2026-09-06"), providerRunAt: null,
+    });
     expect(requested).toHaveLength(3);
     for (const id of ["cs-taizijian", "cs-qianniugang", "cs-longwangshan", "cs-guniujiang", "cs-lushan", "cs-donglingshan"]) {
       const site = CLOUD_SEA_SITES.find(item => item.id === id)!;

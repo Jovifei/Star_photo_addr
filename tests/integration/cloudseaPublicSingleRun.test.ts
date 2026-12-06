@@ -135,4 +135,29 @@ describe("public fixed GFS run / CloudSea date and provenance contract", () => {
     });
     expect(snapshotSourceAgeMs(invalidSource.provenance)).toBe(Infinity);
   });
+
+  it("retains actual grid identity and only the six-field valid surface hours", () => {
+    const date = "2026-10-24";
+    const time = ["2026-10-24T05:00", "2026-10-24T06:00", "2026-10-24T07:00"];
+    const snapshot = buildCloudSeaSnapshot(date, "gfs", { [date]: { [site.id]: {
+      time,
+      sourceFetchedAt: new Date().toISOString(),
+      sourceGrid: { providerModel: "ncep_gfs013", latitude: 29.5, longitude: 120.5, elevation: 791 },
+      cloud_cover_low: [0, 0, 0], cloud_cover_mid: [0, 0, 0], cloud_cover_high: [0, 0, 0],
+      relative_humidity_2m: [0, 0, 0], wind_speed_10m: [0, 0, 0], precipitation: [0, null, 0],
+    } } });
+    expect(snapshot.provenance?.sourcesBySite[site.id]?.[0]).toMatchObject({
+      dataset: "surface", providerRunAt: null,
+      nativeGrid: { providerModel: "ncep_gfs013", latitude: 29.5, longitude: 120.5, elevationM: 791 },
+      effectiveTimes: [time[0], time[2]],
+    });
+    expect(snapshot.provenance?.sourcesBySite[site.id]?.[0]).not.toHaveProperty("transport");
+    const ambiguousGrid = buildCloudSeaSnapshot(date, "best_match", { [date]: { [site.id]: {
+      time, sourceFetchedAt: new Date().toISOString(),
+      sourceGrid: { providerModel: "best_match", latitude: 29.5, longitude: 120.5, elevation: 791 },
+      cloud_cover_low: [0, 0, 0], cloud_cover_mid: [0, 0, 0], cloud_cover_high: [0, 0, 0],
+      relative_humidity_2m: [0, 0, 0], wind_speed_10m: [0, 0, 0], precipitation: [0, 0, 0],
+    } } });
+    expect(ambiguousGrid.provenance?.sourcesBySite[site.id]?.[0]).not.toHaveProperty("nativeGrid");
+  });
 });
