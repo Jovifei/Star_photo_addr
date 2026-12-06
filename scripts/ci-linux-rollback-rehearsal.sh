@@ -12,8 +12,10 @@ net="${prefix}-net"
 volume="${prefix}-data"
 backup="${prefix}-backup"
 restore="${prefix}-restore"
+business="${prefix}-business"
 app="${prefix}-app"
 worker="${prefix}-worker"
+mock="${prefix}-synthetic-weather"
 base_image="${prefix}:base"
 candidate_image="${prefix}:candidate"
 proof="${RUNNER_TEMP:?}/star-linux-rollback-evidence"
@@ -23,9 +25,10 @@ mkdir -p "$fixtures/observing" "$fixtures/cloudsea"
 cleanup() {
   docker logs "$app" > "$proof/app-final.log" 2>&1 || true
   docker logs "$worker" > "$proof/worker-final.log" 2>&1 || true
-  docker rm -f "$worker" "$app" >/dev/null 2>&1 || true
+  docker logs "$mock" > "$proof/mock-final.log" 2>&1 || true
+  docker rm -f "$worker" "$app" "$mock" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
-  docker volume rm "$volume" "$backup" "$restore" >/dev/null 2>&1 || true
+  docker volume rm "$volume" "$backup" "$restore" "$business" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -35,6 +38,7 @@ docker network create --internal "$net" >/dev/null
 docker volume create "$volume" >/dev/null
 docker volume create "$backup" >/dev/null
 docker volume create "$restore" >/dev/null
+docker volume create "$business" >/dev/null
 
 # Generate two synthetic dates for every catalog mountain and two fireglow sites.
 node - "$fixtures" candidate/src/lib/cloudseaSites.ts <<'NODE'
@@ -143,5 +147,34 @@ for date in $(jq -r '.dates[]' "$fixtures/manifest.json"); do
   jq -S '.sites' "$proof/restored-fireglow-$date.json" > "$proof/restored-sites.json"
   diff -u "$proof/initial-sites.json" "$proof/restored-sites.json"
 done
-jq -n --arg baseline "$baseline" --arg candidate "$candidate" --slurpfile fixture "$fixtures/manifest.json" '{pass:true,kind:"synthetic-isolated-linux-rollback",baseline:$baseline,candidate:$candidate,phases:["baseline","candidate","restored"],fixture:$fixture[0],real_weather:false,worker_revision_match:true,fireglow_scores_and_all_persistent_files_restored:true,cloudsea_candidate_cache_read:true,baseline_cloudsea_cache_read:false,baseline_cloudsea_reason:"baseline 60f9c38 has no persistent CloudSea cache reader; both baseline and restored cache-only checks return cache-only-miss"}' > "$proof/receipt.json"
+
+# Run the old application's active refresh against an entirely synthetic server.
+# The preserved rollback volume stays untouched; only this test copy resets its fake quota.
+docker run --rm -v "$restore:/source:ro" -v "$business:/data" --entrypoint sh node:24-alpine -c 'cp -a /source/. /data/ && chown -R 1001:1001 /data'
+docker run --rm -v "$business:/data" --entrypoint node node:24-alpine -e \
+  'const f=require("fs"),now=Date.now(),month=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai"}).format(now).slice(0,7); f.writeFileSync("/data/observing/weather-quota-ledger-v1.json",JSON.stringify({version:1,updatedAt:now,month,monthWeight:0,dispatched:[]})); f.writeFileSync("/data/observing/weather-quota-cooldown-v1.json",JSON.stringify({version:1,dailyLimit:false,until:0}));'
+docker run -d --name "$mock" --network "$net" --network-alias synthetic-forecast \
+  -v "$PWD/test-code/scripts/ci-cloudsea-synthetic-forecast.cjs:/mock.cjs:ro" \
+  -e PORT=18845 --entrypoint node node:24-alpine /mock.cjs >/dev/null
+docker run -d --name "$app" --network "$net" --network-alias star-app \
+  -v "$business:/app/data/snapshots" -e OBSERVING_SNAPSHOT_DIR=/app/data/snapshots/observing \
+  -e STARPHOTO_CLOUDSEA_SNAPSHOT_DIR=/app/data/snapshots/cloudsea \
+  -e OPEN_METEO_FORECAST_URL=http://synthetic-forecast:18845/v1/forecast "$base_image" >/dev/null
+for attempt in $(seq 1 60); do
+  if probe 200 /healthz > "$proof/synthetic-refresh-health.json"; then break; fi
+  sleep 1
+done
+jq -e --arg sha "$baseline" '.buildRevision == $sha' "$proof/synthetic-refresh-health.json" >/dev/null
+first=1
+for date in $(jq -r '.dates[]' "$fixtures/manifest.json"); do
+  if [[ "$first" == 0 ]]; then sleep 62; fi
+  first=0
+  probe 200 "/api/cloudsea/snapshot?date=$date&model=gfs&refresh=1" > "$proof/synthetic-refresh-$date.json"
+  jq -e --arg date "$date" '.date == $date and .model == "gfs" and .stale == false and .surface.availableSites == 54 and .pressure.availableSites == 54 and ([.sites[].morning.score | select(type == "number")] | length >= 2) and ([.sites[].evening.score | select(type == "number")] | length >= 2)' "$proof/synthetic-refresh-$date.json" >/dev/null
+done
+docker stop "$app" >/dev/null
+docker rm "$app" >/dev/null
+hashes "$restore" > "$proof/restored-after-business-check.sha256"
+diff -u "$proof/original.sha256" "$proof/restored-after-business-check.sha256"
+jq -n --arg baseline "$baseline" --arg candidate "$candidate" --slurpfile fixture "$fixtures/manifest.json" '{pass:true,kind:"synthetic-isolated-linux-rollback",baseline:$baseline,candidate:$candidate,phases:["baseline","candidate","restored"],fixture:$fixture[0],real_weather:false,worker_revision_match:true,fireglow_scores_and_all_persistent_files_restored:true,cloudsea_candidate_cache_read:true,baseline_cloudsea_cache_read:false,baseline_cloudsea_reason:"baseline 60f9c38 has no persistent CloudSea cache reader; both baseline and restored cache-only checks return cache-only-miss",baseline_cloudsea_synthetic_upstream_two_dates:true,real_provider_validation:false}' > "$proof/receipt.json"
 cat "$proof/receipt.json"
