@@ -23,7 +23,7 @@ import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import { formatCalendarDate, formatCompactCalendarDate } from "@/lib/nighttime";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
-import { useStore } from "@/lib/store";
+import { useComparisonCandidateIds } from "@/hooks/useComparisonCandidateIds";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 
 const FireglowSiteDetail = dynamic(() => import("./FireglowSiteDetail"), {
@@ -201,7 +201,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   const mobile = useMobilePanelViewport();
   const [scoreThreshold, setScoreThreshold] = useState(0);
   const [comparisonSelection, setComparisonSelection] = useState<[string, string]>(["", ""]);
-  const { state: { candidates } } = useStore();
+  const preferredIds = useComparisonCandidateIds();
   const [qualityNow, setQualityNow] = useState<number | null>(null);
   const loadTokenRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
@@ -517,7 +517,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     setRangeMode(range);
   };
 
-  const preferredIds = new Set(candidates.map(({ id }) => id));
+
   const available = outlook.common.filter(({ id }) => !comparisonSelection.includes(id));
   const automatic = [...available.filter(({ id }) => preferredIds.has(id)), ...available.filter(({ id }) => !preferredIds.has(id))];
   const comparisonSites = comparisonSelection.map((id, index) => {

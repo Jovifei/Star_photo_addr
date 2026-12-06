@@ -11,7 +11,7 @@ import { dataAgeMs } from "@/lib/forecastIntegrity";
 import { formatCompactCalendarDate } from "@/lib/nighttime";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import { snapshotSourceAgeMs } from "@/lib/snapshotProvenance";
-import { useStore } from "@/lib/store";
+import { useComparisonCandidateIds } from "@/hooks/useComparisonCandidateIds";
 
 export type OutlookOffset = 1 | 2;
 export const CLOUD_SEA_OUTLOOK_DAYS = [
@@ -119,7 +119,7 @@ export default function CloudSeaOutlook({
   onSite: (offset: OutlookOffset, id: string) => void;
   onRetry?: () => void;
 }) {
-  const { state: { candidates } } = useStore();
+  const candidateIds = useComparisonCandidateIds();
   const [selection, setSelection] = useState<[string, string]>(["", ""]);
   const summaries = days.map((day) => ({
     ...day,
@@ -130,7 +130,7 @@ export default function CloudSeaOutlook({
   const commonSites = ready ? (summaries[0].summary?.eligible ?? [])
     .filter(({ site }) => summaries[1].summary?.eligible.some((entry) => entry.site.id === site.id))
     .map(({ site }) => site) : [];
-  const candidateIds = new Set(candidates.map(({ id }) => id));
+
   const available = commonSites.filter(({ id }) => !selection.includes(id));
   const defaults = [...available.filter(({ id }) => candidateIds.has(id)), ...available.filter(({ id }) => !candidateIds.has(id))];
   const comparisonSites = selection.map((id, index) => id

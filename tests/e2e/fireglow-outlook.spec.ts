@@ -83,6 +83,7 @@ test("火烧云每日首位包含独有点位，共同点位最高分差有独�
 });
 
 test("火烧云日期前两名与同目录点位双日比较独立，点选保留晨昏和详情日期", async ({ page }) => {
+  await page.addInitScript((id) => localStorage.setItem("perseids-custom-candidates-v1", JSON.stringify([{ id }])), first.id);
   const { outlook, tomorrowButton, afterButton, after, requests } = await installOutlook(page, "partial");
   const table = outlook.getByRole("table", { name: "同一地点两日对比" });
   await expect(tomorrowButton).toContainText(tomorrowOnly.name);
@@ -92,6 +93,7 @@ test("火烧云日期前两名与同目录点位双日比较独立，点选保�
   await expect(afterButton).toContainText(first.name);
   await expect(afterButton).not.toContainText(second.name);
   await expect(table.getByRole("rowheader", { name: first.name, exact: true })).toBeVisible();
+  await expect(table.getByRole("rowheader").first()).toHaveText(first.name);
   await expect(table.getByRole("rowheader", { name: second.name, exact: true })).toBeVisible();
   await expect(table.getByRole("rowheader", { name: tomorrowOnly.name, exact: true })).toHaveCount(0);
   await expect(table.getByRole("rowheader", { name: afterOnly.name, exact: true })).toHaveCount(0);
