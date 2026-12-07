@@ -1,0 +1,363 @@
+"""Manually materialize a bounded, source-labelled GFS batch from Open-Meteo AWS Open Data."""
+
+import argparse
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime, time, timedelta, timezone
+import json
+import math
+from pathlib import Path
+import threading
+import time as monotonic
+
+from omfiles import OmFileReader
+import requests
+
+BUCKET = "https://openmeteo.s3.amazonaws.com"
+SURFACE = "ncep_gfs013"
+PRESSURE = "ncep_gfs025"
+SHANGHAI = timezone(timedelta(hours=8))
+LEVELS = (1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 725, 700, 650, 600, 550, 500)
+PRESSURE_FIELDS = tuple(
+    f"{field}_{level}hPa"
+    for level in LEVELS
+    for field in ("cloud_cover", "relative_humidity", "temperature", "geopotential_height")
+)
+SHARED_FIELDS = ("cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "precipitation")
+SURFACE_FIELDS = (*SHARED_FIELDS, "relative_humidity_2m", "wind_u_component_10m", "wind_v_component_10m")
+CLOUD_HOURS = {5, 6, 7, 8, 17, 18, 19}
+WORKERS = 12
+SPATIAL_RANGE_BLOCK = 2048
+SPATIAL_METADATA_TAIL = 65536
+
+
+class TrafficBudget:
+    def __init__(self):
+        self.requests = 0
+        self.ranges = 0
+        self.bytes = 0
+        self.started = monotonic.monotonic()
+        self.lock = threading.Lock()
+
+    def reserve(self, size=0, ranged=False):
+        with self.lock:
+            self.requests += 1
+            self.ranges += ranged
+            self.bytes += size
+            if self.requests > 12_000 or self.bytes > 36 * 1024 * 1024 or monotonic.monotonic() - self.started > 720:
+                raise RuntimeError("Open Data request, byte or time limit reached")
+
+    def report(self):
+        return {
+            "requests": self.requests, "ranges": self.ranges, "rangeBytes": self.bytes,
+            "seconds": round(monotonic.monotonic() - self.started, 2),
+        }
+
+
+class OpenDataReader:
+    """OM files are accessed with bounded HTTP Range, never by downloading full grids."""
+
+    def __init__(self, budget):
+        self.session = requests.Session()
+        self.budget = budget
+        self.objects = {}
+        self.spatial_ranges = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.session.close()
+
+    def json(self, url):
+        self.budget.reserve()
+        with self.session.get(url, timeout=(6, 18), allow_redirects=False, stream=True) as response:
+            response.raise_for_status()
+            if response.status_code != 200:
+                raise RuntimeError("Unexpected metadata response")
+            data = response.raw.read(262_145)
+            if len(data) > 262_144:
+                raise RuntimeError("Open Data metadata exceeds the limit")
+            return json.loads(data)
+
+    def size(self, path):
+        if path not in self.objects:
+            self.budget.reserve()
+            with self.session.head(path, timeout=(6, 16), allow_redirects=False) as response:
+                response.raise_for_status()
+                if response.status_code != 200 or not response.headers.get("ETag"):
+                    raise RuntimeError("Open Data object has an unexpected identity")
+                self.objects[path] = (int(response.headers["Content-Length"]), response.headers["ETag"])
+        return self.objects[path][0]
+
+    def cat_file(self, path, start=None, end=None, **_):
+        total = self.size(path)
+        start = 0 if start is None else total + start if start < 0 else start
+        end = total if end is None else total + end if end < 0 else end
+        if not 0 <= start <= end <= total or end - start > 524_288:
+            raise RuntimeError("Unsafe Open Data range")
+        if start == end:
+            return b""
+        if "/data_spatial/" in path:
+            tail = max(0, total - SPATIAL_METADATA_TAIL)
+            if start >= tail:
+                return self.spatial_range(path, tail, total)[start - tail:end - tail]
+            if end - start <= SPATIAL_RANGE_BLOCK:
+                aligned = start // SPATIAL_RANGE_BLOCK * SPATIAL_RANGE_BLOCK
+                body = b"".join(
+                    self.spatial_range(path, offset, min(offset + SPATIAL_RANGE_BLOCK, total))
+                    for offset in range(aligned, end, SPATIAL_RANGE_BLOCK)
+                )
+                return body[start - aligned:end - aligned]
+        return self.download_range(path, start, end)
+
+    def spatial_range(self, path, start, end):
+        key = (path, self.objects[path][1], start, end)
+        if key not in self.spatial_ranges:
+            self.spatial_ranges[key] = self.download_range(path, start, end)
+        return self.spatial_ranges[key]
+
+    def download_range(self, path, start, end):
+        total, etag = self.objects[path]
+        self.budget.reserve(end - start, ranged=True)
+        headers = {"Range": f"bytes={start}-{end - 1}", "If-Match": etag, "Accept-Encoding": "identity"}
+        with self.session.get(path, headers=headers, timeout=(6, 18), allow_redirects=False, stream=True) as response:
+            if response.status_code != 206 or response.headers.get("Content-Range") != f"bytes {start}-{end - 1}/{total}":
+                raise RuntimeError(f"Open Data range rejected ({response.status_code})")
+            body = response.raw.read(end - start + 1)
+            if len(body) != end - start:
+                raise RuntimeError("Incomplete Open Data range")
+            return body
+
+
+def parse_utc(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def utc_text(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def grid_point(site, domain):
+    if domain == SURFACE:
+        dy, dx, ny, nx = 0.11714935, 360 / 3072, 1536, 3072
+        min_lat = -dy * (ny - 1) / 2
+    else:
+        dy, dx, ny, nx, min_lat = 0.25, 0.25, 721, 1440, -90
+    y = min(ny - 1, max(0, math.floor((site["latitude"] - min_lat) / dy + 0.5)))
+    x = math.floor((site["longitude"] + 180) / dx + 0.5) % nx
+    return (y, x, min_lat + dy * y, -180 + dx * x)
+
+
+def tile(point):
+    return point[0] // 20, point[1] // 20
+
+
+def select_sites(catalogue, chosen_tile):
+    cloud = catalogue["cloudSea"]
+    fire = catalogue["fireglow"]
+    if not cloud or len({site["id"] for site in cloud}) != len(cloud):
+        raise ValueError("CloudSea catalogue must contain unique sites")
+    available = Counter(tile(grid_point(site, PRESSURE)) for site in cloud)
+    selected = chosen_tile or list(available.most_common(1)[0][0])
+    if chosen_tile is not None:
+        cloud = [site for site in cloud if tile(grid_point(site, PRESSURE)) == tuple(selected)]
+    fire = [site for site in fire if tile(grid_point(site, PRESSURE)) == tuple(selected)]
+    if len(cloud) < 2 or len(fire) < 2:
+        raise ValueError("The requested grid tile has fewer than two sites per topic")
+    return cloud, fire, selected
+
+
+def json_number(value):
+    return float(value) if math.isfinite(value) else None
+
+
+def map_chunks(points, chunks):
+    dy, dx = chunks[:2]
+    grouped = defaultdict(list)
+    for y, x, *_ in points:
+        grouped[(y // dy * dy, x // dx * dx)].append((y, x))
+    return grouped
+
+
+def read_points(reader, points, time_slice=None):
+    if reader.shape[:2] not in ((721, 1440), (1536, 3072)):
+        raise ValueError("Unexpected GFS horizontal grid")
+    dy, dx = reader.chunks[:2]
+    result = {}
+    for (top, left), locations in map_chunks(points, reader.chunks).items():
+        selector = (slice(top, min(top + dy, reader.shape[0])), slice(left, min(left + dx, reader.shape[1])))
+        selector = selector if time_slice is None else (*selector, time_slice)
+        values = reader[selector]
+        for y, x in locations:
+            value = values[y - top, x - left]
+            result[(y, x)] = json_number(value) if time_slice is None else [json_number(item) for item in value]
+    return result
+
+
+def spatial_order(root):
+    order = {}
+    for index in range(root.num_children):
+        with root.get_child_by_index(index) as variable:
+            order[variable.name] = index
+    if not set(PRESSURE_FIELDS).issubset(order):
+        raise RuntimeError("Open Data file lacks required pressure variables")
+    return order
+
+
+def spatial_url(run, valid):
+    return f"{BUCKET}/data_spatial/{PRESSURE}/{run:%Y/%m/%d/%H%MZ}/{valid:%Y-%m-%dT%H%M}.om"
+
+
+def read_pressure(valid, reference, order, points, budget):
+    url = spatial_url(reference, valid)
+    with OpenDataReader(budget) as backend, OmFileReader.from_fsspec(backend, url) as root:
+        data = {}
+        encoding = {}
+        for field in PRESSURE_FIELDS:
+            with root.get_child_by_index(order[field]) as variable:
+                if variable.name == field:
+                    data[field] = read_points(variable, points)
+                    encoding[field] = [variable.compression_name, variable.scale_factor, variable.add_offset]
+                    continue
+            # Forecast steps may publish different child ordering.
+            order = spatial_order(root)
+            with root.get_child_by_index(order[field]) as variable:
+                data[field] = read_points(variable, points)
+                encoding[field] = [variable.compression_name, variable.scale_factor, variable.add_offset]
+    return valid, data, encoding
+
+
+def read_surface(field, prefix, points, select, budget):
+    url = prefix + field + ".om"
+    with OpenDataReader(budget) as backend, OmFileReader.from_fsspec(backend, url) as root:
+        if len(root.shape) != 3:
+            raise ValueError(f"Open Data surface array {field} has no time axis")
+        return field, read_points(root, points, select)
+
+
+def read_terrain(domain, points, budget):
+    with OpenDataReader(budget) as backend:
+        url = f"{BUCKET}/data/{domain}/static/HSURF.om"
+        with OmFileReader.from_fsspec(backend, url) as root:
+            return read_points(root, points)
+
+
+def grid_record(point, terrain, fields, domain):
+    y, x, latitude, longitude = point
+    elevation = terrain[(y, x)]
+    if elevation is None:
+        raise ValueError("Native grid did not contain terrain")
+    return {
+        "latitude": latitude, "longitude": longitude, "elevation": elevation,
+        "providerModel": domain, "fields": {name: values[(y, x)] for name, values in fields.items()},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("catalogue", type=Path, help="JSON with cloudSea and fireglow catalogue arrays")
+    parser.add_argument("output", type=Path, help="new path for normalized weather JSON")
+    parser.add_argument("--date", action="append", required=True, type=date.fromisoformat)
+    parser.add_argument("--tile", nargs=2, type=int, metavar=("ROW", "COLUMN"),
+                        help="restrict to one diagnostic GFS025 20-cell tile; by default all CloudSea sites are fetched")
+    args = parser.parse_args()
+    if args.output.exists() or not args.output.parent.is_dir():
+        raise ValueError("Provide a new output path inside an existing isolated directory")
+    days = sorted(set(args.date))
+    if len(days) != 2 or (days[-1] - days[0]).days != 1:
+        raise ValueError("Two consecutive Shanghai dates are required")
+    cloud, fire, selected = select_sites(json.loads(args.catalogue.read_text(encoding="utf-8-sig")), args.tile)
+    budget = TrafficBudget()
+    started = datetime.now(timezone.utc)
+    times = [datetime.combine(day, time(hour), SHANGHAI).astimezone(timezone.utc) for day in days for hour in range(24)]
+    pressure_times = [value for value in times if value.astimezone(SHANGHAI).hour in CLOUD_HOURS]
+    with OpenDataReader(budget) as reader:
+        metas = {
+            domain: reader.json(f"{BUCKET}/data_spatial/{domain}/latest.json")
+            for domain in (SURFACE, PRESSURE)
+        }
+        reference = parse_utc(metas[SURFACE]["reference_time"])
+        if (parse_utc(metas[PRESSURE]["reference_time"]) != reference or
+                not all(item["completed"] for item in metas.values()) or
+                not timedelta(0) <= started - reference <= timedelta(hours=18)):
+            raise RuntimeError("No matching recent complete surface and pressure run")
+        if not set(PRESSURE_FIELDS).issubset(metas[PRESSURE]["variables"]):
+            raise RuntimeError("Published pressure manifest lacks the 17-level schema")
+        if not set(pressure_times).issubset({parse_utc(t) for t in metas[PRESSURE]["valid_times"]}):
+            raise RuntimeError("Pressure run does not cover the requested valid hours")
+        surface_path = f"{BUCKET}/data_run/{SURFACE}/{reference:%Y/%m/%d/%H%MZ}/"
+        surface_meta = reader.json(surface_path + "meta.json")
+        timeline = [parse_utc(t) for t in surface_meta["valid_times"]]
+        if parse_utc(surface_meta["reference_time"]) != reference or not set(SURFACE_FIELDS).issubset(surface_meta["variables"]):
+            raise RuntimeError("Published surface run identity or required variables changed")
+    start = timeline.index(times[0])
+    stop = start + len(times)
+    if timeline[start:stop] != times:
+        raise RuntimeError("Native GFS surface run has missing or non-hourly valid times")
+    pressure_points = sorted({grid_point(site, PRESSURE) for site in cloud})
+    surface_points = sorted({grid_point(site, SURFACE) for site in (*cloud, *fire)})
+    scope = "regional" if args.tile else "catalogue"
+    print(f"Public GFS run {utc_text(reference)}; CloudSea {scope}, {len(cloud)} sites/{len(pressure_points)} grid points; fireglow {len(fire)} sites in {selected}", flush=True)
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        surface_jobs = {pool.submit(read_surface, name, surface_path, surface_points, slice(start, stop), budget): name
+                        for name in SURFACE_FIELDS}
+        terrain_p = pool.submit(read_terrain, PRESSURE, pressure_points, budget)
+        terrain_s = pool.submit(read_terrain, SURFACE, surface_points, budget)
+        surface = dict(job.result() for job in surface_jobs)
+        print(f"Public surface read complete: {budget.report()}", flush=True)
+        with OpenDataReader(budget) as backend, OmFileReader.from_fsspec(backend, spatial_url(reference, pressure_times[0])) as root:
+            order = spatial_order(root)
+        print(f"Public pressure index ready: {budget.report()}", flush=True)
+        jobs = {pool.submit(read_pressure, valid, reference, order, pressure_points, budget): valid for valid in pressure_times}
+        pressure_by_time = {}
+        pressure_encoding = None
+        for job in as_completed(jobs):
+            valid, values, encoding = job.result()
+            if pressure_encoding is not None and encoding != pressure_encoding:
+                raise RuntimeError("Open Data pressure encoding changed within the issue")
+            pressure_encoding = encoding
+            pressure_by_time[valid] = values
+            print(f"Pressure valid {utc_text(valid)}: {budget.report()}", flush=True)
+        p_terrain, s_terrain = terrain_p.result(), terrain_s.result()
+    raw = {
+        name: {
+            point[:2]: [pressure_by_time.get(value, {}).get(name, {}).get(point[:2]) for value in times]
+            for point in pressure_points
+        }
+        for name in PRESSURE_FIELDS
+    }
+    surface["wind_speed_10m"] = {
+        key: [math.hypot(u, v) if u is not None and v is not None else None
+              for u, v in zip(surface["wind_u_component_10m"][key], surface["wind_v_component_10m"][key], strict=True)]
+        for key in surface["wind_u_component_10m"]
+    }
+    cloud_surface = {key: surface[key] for key in (*SHARED_FIELDS, "relative_humidity_2m", "wind_speed_10m")}
+    fire_surface = {key: surface[key] for key in SHARED_FIELDS}
+    payload = {
+        "version": 1, "source": "open-meteo-s3", "model": "gfs", "runAt": utc_text(reference),
+        "fetchedAt": utc_text(started), "dates": [day.isoformat() for day in days],
+        "times": [int(value.timestamp()) for value in times], "tile": selected,
+        "cloudSeaScope": scope, "pressureEncoding": pressure_encoding,
+        "cloudSea": {
+            site["id"]: {
+                "surface": grid_record(grid_point(site, SURFACE), s_terrain, cloud_surface, SURFACE),
+                "pressure": grid_record(grid_point(site, PRESSURE), p_terrain, raw, PRESSURE),
+            }
+            for site in cloud
+        },
+        "fireglow": {
+            site["id"]: grid_record(grid_point(site, SURFACE), s_terrain, fire_surface, SURFACE)
+            for site in fire
+        },
+        "traffic": budget.report(),
+    }
+    if datetime.now(timezone.utc) - started >= timedelta(minutes=30):
+        raise RuntimeError("Public batch no longer meets the preview freshness limit")
+    with args.output.open("x", encoding="utf-8") as stream:
+        json.dump(payload, stream, ensure_ascii=False, allow_nan=False)
+    print(f"Saved {args.output.name}: {budget.report()}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

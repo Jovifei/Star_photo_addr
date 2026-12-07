@@ -240,6 +240,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   }, [rawSnapshots, expiryRevision, model]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [manualProgress, setManualProgress] = useState<{ doneHours: number; totalHours: number } | null>(null);
+  const [manualNotice, setManualNotice] = useState("");
   const [dataNotice, setDataNotice] = useState("");
   const [loadFailed, setLoadFailed] = useState(false);
   const [selectedSiteId, setSelectedSiteId] = useState<string | null>(topicContext.transfer?.site?.id ?? null);
@@ -255,6 +257,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const [mapFocus] = useState(createMapViewFocus);
   const snapshotRequestIdRef = useRef(0);
   const snapshotControllerRef = useRef<AbortController | null>(null);
+  const snapshotEpoch = useRef(0);
+  const manualControllerRef = useRef<AbortController | null>(null);
+  const currentModel = useRef(model);
+  const manualPublicWeather = process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_PUBLIC_WEATHER === "1" && model === "gfs";
+
+  useEffect(() => { currentModel.current = model; }, [model]);
+  useEffect(() => () => manualControllerRef.current?.abort(), []);
 
   useEffect(() => {
     const updateDate = () => setBaseDate(localDateKey(new Date(), "Asia/Shanghai"));
@@ -271,10 +280,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
 
   const primaryDate = activeDates[0];
   const primaryKey = model + "|" + activeDates.join("|");
+  const currentPrimaryKey = useRef(primaryKey);
+  useEffect(() => { currentPrimaryKey.current = primaryKey; }, [primaryKey]);
   const outlookDates = useMemo(() => CLOUD_SEA_OUTLOOK_DAYS.map((day) => shiftDate(baseDate, day.offset)), [baseDate]);
 
   const fetchSnapshots = useCallback(
     async (forceRefresh = false) => {
+      const epoch = snapshotEpoch.current;
       const requestId = snapshotRequestIdRef.current + 1;
       snapshotRequestIdRef.current = requestId;
       snapshotControllerRef.current?.abort();
@@ -377,7 +389,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         const valid = Object.fromEntries(
           validEntries.map(({ date, snapshot }) => [date, snapshot]),
         ) as Record<string, CloudSeaSnapshot>;
-        setSnapshots((previous) => ({ ...previous, ...valid }));
+        setSnapshots((previous) => snapshotEpoch.current === epoch ? { ...previous, ...valid } : previous);
 
         const notices: string[] = [];
         for (const result of results) {
@@ -445,6 +457,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
 
   useEffect(() => {
     const controller = new AbortController();
+    const epoch = snapshotEpoch.current;
     const reads = new Map<string, Promise<CloudSeaSnapshot | null>>();
     outlookCacheReads.current = reads;
     for (const date of outlookDates) {
@@ -460,6 +473,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         if (controller.signal.aborted || !result?.snapshot) return null;
         const snapshot = result.snapshot;
         setSnapshots((previous) => {
+          if (snapshotEpoch.current !== epoch) return previous;
           const current = previous[date];
           if (current?.date === date && current.model === model &&
             (!snapshotIsOld(current) || snapshotIsOld(snapshot))) return previous;
@@ -475,6 +489,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   useEffect(() => {
     if (primarySettled !== primaryKey || loading || refreshing) return;
     const controller = new AbortController();
+    const epoch = snapshotEpoch.current;
     const readOutlook = async () => {
       for (const date of outlookDates) {
         if (controller.signal.aborted) return;
@@ -493,7 +508,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           if (controller.signal.aborted) return;
           if (result?.snapshot) {
             const accepted = result.snapshot;
-            setSnapshots((previous) => ({ ...previous, [date]: accepted }));
+            setSnapshots((previous) => snapshotEpoch.current === epoch ? { ...previous, [date]: accepted } : previous);
           }
           if (result) {
             const limited = recordCooldown(result.response);
@@ -668,6 +683,76 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     topicContext.acceptDate();
     setRange(next);
   };
+  const refreshPublicWeather = async () => {
+    if (manualControllerRef.current) return;
+    const controller = new AbortController();
+    manualControllerRef.current = controller;
+    setManualNotice("");
+    setManualProgress({ doneHours: 0, totalHours: 0 });
+    try {
+      const headers = { "X-Star-Weather-Mode": "manual-open-meteo-s3" };
+      const started = await fetch("/api/manual-public-weather/refresh", {
+        method: "POST", headers, signal: controller.signal,
+      });
+      const initial = await started.json();
+      if (!started.ok || typeof initial.id !== "string" || !initial.id) {
+        throw new Error(initial.error ?? "无法开始手动更新");
+      }
+      const id: string = initial.id;
+      let job = initial;
+      const deadline = Date.now() + 30 * 60_000;
+      while (job.state === "running") {
+        if (Date.now() >= deadline) throw new Error("等待更新超时，请稍后重新查看");
+        if (Number.isFinite(job.doneHours) && Number.isFinite(job.totalHours)) {
+          setManualProgress({ doneHours: job.doneHours, totalHours: job.totalHours });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const response = await fetch("/api/manual-public-weather/refresh?id=" + encodeURIComponent(id), {
+          headers, cache: "no-store", signal: controller.signal,
+        });
+        job = await response.json();
+        if (!response.ok || job.id !== id) throw new Error(job.error ?? "无法读取更新进度");
+      }
+      if (job.state !== "ready") throw new Error(job.error ?? "天气更新失败");
+      const today = localDateKey(new Date(), "Asia/Shanghai");
+      const requiredDates = [shiftDate(today, 1), shiftDate(today, 2)];
+      if (!Array.isArray(job.dates) || job.dates.length !== 2 ||
+          !requiredDates.every((date) => job.dates.includes(date))) {
+        throw new Error("新批次缺少明日或后日数据");
+      }
+      const results = await Promise.all(requiredDates.map(async (date) => {
+        const result = await requestOutlookDate(date, "gfs", true, controller.signal);
+        if (!result.snapshot || result.response.headers.get("X-Star-Weather-Batch") !== id) {
+          throw new Error("更新后的日期数据尚未一致，请重试");
+        }
+        return [date, result.snapshot] as const;
+      }));
+      if (currentModel.current === "gfs") {
+        snapshotEpoch.current += 1;
+        snapshotRequestIdRef.current += 1;
+        snapshotControllerRef.current?.abort();
+        snapshotControllerRef.current = null;
+        setSnapshots((previous) => ({ ...previous, ...Object.fromEntries(results) }));
+        setLoading(false);
+        setRefreshing(false);
+        setPrimarySettled(currentPrimaryKey.current);
+        setLoadFailed(false);
+        setDataNotice("");
+        setOutlookRevision((value) => value + 1);
+        setManualNotice("天气数据已更新");
+      } else {
+        setManualNotice("天气数据已更新，切换至 GFS 查看");
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setManualNotice(error instanceof Error && !(error instanceof TypeError)
+          ? error.message : "天气更新失败，已保留现有批次");
+      }
+    } finally {
+      manualControllerRef.current = null;
+      if (!controller.signal.aborted) setManualProgress(null);
+    }
+  };
   const openOutlook = (offset: OutlookOffset, siteId?: string) => {
     changeRange(offset);
     if (siteId) {
@@ -764,18 +849,21 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           <button
             type="button"
             className="cloudsea-refresh"
-            onClick={() => void fetchSnapshots(true)}
-            disabled={refreshing || cooling}
+            onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
+            disabled={manualPublicWeather ? manualProgress !== null : refreshing || cooling}
             title="强制更新最新云海条件数据"
           >
             <RefreshCw
               size={14}
-              className={refreshing ? "is-spinning" : ""}
+              className={refreshing || (manualPublicWeather && manualProgress) ? "is-spinning" : ""}
             />
-            <span>{refreshing ? "正在计算..." : cooling ? "冷却中" : "更新数据"}</span>
+            <span>{manualPublicWeather && manualProgress
+              ? manualProgress.totalHours > 0 ? `更新中 ${manualProgress.doneHours}/${manualProgress.totalHours}` : "正在准备更新..."
+              : refreshing ? "正在计算..." : cooling && !manualPublicWeather ? "冷却中" : "更新数据"}</span>
           </button>
         </div>
       </ProductHeader>
+      {manualNotice && <p role="status" className="location-transfer-notice">{manualNotice}</p>}
       {topicContext.transfer?.status === "conflict" && !selectedSiteId && pickedPoint?.latitude === topicContext.incoming.identity?.latitude && pickedPoint?.longitude === topicContext.incoming.identity?.longitude ? <p role="status" className="location-transfer-notice" data-testid="location-transfer-conflict">所选地点与本入口目录坐标冲突（相距约 {topicContext.transfer.distanceKm?.toFixed(1) ?? "未知"} km），保留原坐标，未自动合并或套用目录评分。</p> : null}
       {topicContext.dateNotice ? <p role="status" className="location-transfer-notice">{topicContext.dateNotice}</p> : null}
 
@@ -888,8 +976,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                   <button
                     type="button"
                     className="cloudsea-refresh"
-                    onClick={() => void fetchSnapshots(true)}
-                    disabled={cooling}
+                    onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
+                    disabled={manualPublicWeather ? manualProgress !== null : cooling}
                     style={{ margin: "0 auto" }}
                   >
                     <RefreshCw size={14} /> 重新获取数据
