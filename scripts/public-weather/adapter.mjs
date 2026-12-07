@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { normalizeOmNativeElevation, normalizeOmPressurePercentage } from "./om-encoding.mjs";
 
 const repo = resolve(process.env.STARPHOTO_SOURCE_ROOT ?? fileURLToPath(new URL("../..", import.meta.url)));
 const require = createRequire(repo + "/package.json");
@@ -11,7 +12,7 @@ const server = await createServer({
   root: repo,
   configFile: false,
   resolve: { alias: { "@": repo + "/src" } },
-  server: { middlewareMode: true, hmr: false },
+  server: { middlewareMode: true, hmr: false, ws: false },
   appType: "custom",
   cacheDir: resolve(process.env.STARPHOTO_PROGRAM_CACHE_DIR ?? repo + "/node_modules/.cache/star-public-weather"),
   optimizeDeps: { noDiscovery: true, include: [] },
@@ -48,6 +49,11 @@ try {
     if (!inputArg || !outputArg) throw new Error("Usage: node adapter.mjs generate <batch.json> <empty-output-directory>");
     const batch = JSON.parse(await readFile(resolve(inputArg), "utf8"));
     if (batch.version !== 1 || batch.source !== "open-meteo-s3" || batch.model !== "gfs") throw new Error("Unknown source identity");
+    const cloudSiteCount = Object.keys(batch.cloudSea ?? {}).length;
+    if (batch.cloudSeaScope === "catalogue" &&
+        (cloudSiteCount !== CLOUD_SEA_SITES.length || CLOUD_SEA_SITES.some(({ id }) => !batch.cloudSea[id]))) {
+      throw new Error("Full public batch does not match the CloudSea catalogue");
+    }
     if (!Number.isFinite(Date.parse(batch.runAt)) || !Number.isFinite(Date.parse(batch.fetchedAt)) ||
         Date.parse(batch.runAt) > Date.parse(batch.fetchedAt) || Date.parse(batch.fetchedAt) > Date.now() + 60000) {
       throw new Error("Invalid run or acquisition time");
@@ -84,7 +90,8 @@ try {
       for (const key of ["latitude", "longitude", "elevation"]) {
         if (typeof grid[key] !== "number" || !Number.isFinite(grid[key])) throw new Error("Invalid " + domain + " " + key);
       }
-      if (Math.abs(grid.latitude) > 90 || Math.abs(grid.longitude) > 180 || grid.elevation < -500 || grid.elevation > 10000) {
+      const elevation = normalizeOmNativeElevation(grid);
+      if (Math.abs(grid.latitude) > 90 || Math.abs(grid.longitude) > 180 || elevation < -500 || elevation >= 9999) {
         throw new Error("Out-of-range " + domain + " grid identity");
       }
       for (const field of required) {
@@ -114,12 +121,14 @@ try {
     function sourceMeta(source, grid, fetchedAt, effectiveTimes) {
       return { ...source, sourceFetchedAt: fetchedAt, providerRunAt: batch.runAt,
         transport: "Open-Meteo AWS Open Data", timeZone: "Asia/Shanghai",
-        nativeGrid: { providerModel: grid.providerModel, latitude: grid.latitude, longitude: grid.longitude, elevationM: grid.elevation },
+        nativeGrid: { providerModel: grid.providerModel, latitude: grid.latitude, longitude: grid.longitude,
+          elevationM: normalizeOmNativeElevation(grid), ...(grid.elevation === -999 ? { rawElevationM: -999, terrain: "water" } : {}) },
         effectiveTimes };
     }
 
     const generated = [];
     const counters = {};
+    const pressureAdjustments = [];
     for (const date of batch.dates) {
       const dateClocks = indexes[date].map(({ clock }) => clock);
       const epochs = dateClocks.map((clock) => clock.epochSeconds);
@@ -135,16 +144,26 @@ try {
         }
         const surf = slice(checkGrid(row.surface, "surface", surfaceFields), date);
         const pressure = slice(checkGrid(row.pressure, "pressure", pressureFields), date);
+        for (const [field, values] of Object.entries(pressure)) {
+          const encoding = batch.pressureEncoding?.[field];
+          pressure[field] = values.map((value, index) => {
+            const adjusted = normalizeOmPressurePercentage(field, value, encoding);
+            if (adjusted !== value) {
+              pressureAdjustments.push({ siteId: site.id, field, effectiveTime: time[index], raw: value, adjusted, encoding });
+            }
+            return adjusted;
+          });
+        }
         const surfaceFetchedAt = sourceTime(row.surface);
         const pressureFetchedAt = sourceTime(row.pressure);
         if (Date.now() - Date.parse(surfaceFetchedAt) > FIRE_GLOW_FRESH_MS || Date.now() - Date.parse(pressureFetchedAt) > FIRE_GLOW_FRESH_MS) throw new Error("CloudSea source acquisition is expired " + site.id);
         weather[site.id] = { ...surf, time, sourceFetchedAt: surfaceFetchedAt,
           sourceGrid: { providerModel: row.surface.providerModel, latitude: row.surface.latitude,
-            longitude: row.surface.longitude, elevation: row.surface.elevation } };
+            longitude: row.surface.longitude, elevation: normalizeOmNativeElevation(row.surface) } };
         const units = { time: "unixtime", ...Object.fromEntries(Object.keys(pressure).map((name) => [name, knownUnits[name]])) };
         try {
           const result = parsePressureForecast({
-            latitude: row.pressure.latitude, longitude: row.pressure.longitude, elevation: row.pressure.elevation,
+            latitude: row.pressure.latitude, longitude: row.pressure.longitude, elevation: normalizeOmNativeElevation(row.pressure),
             timezone: "Asia/Shanghai", utc_offset_seconds: 28800,
             hourly: { time: epochs, ...pressure }, hourly_units: units,
           }, site.id, "gfs", true);
@@ -204,8 +223,12 @@ try {
       await mkdir(dirname(output), { recursive: true });
       await writeFile(output, JSON.stringify(data), { flag: "wx" });
     }
+    const waterGrids = Object.entries(batch.cloudSea ?? {}).flatMap(([siteId, site]) =>
+      ["surface", "pressure"].filter((type) => site[type].elevation === -999).map((type) => ({ siteId, type, raw: -999, adjusted: 0 })));
     const receipt = { input: resolve(inputArg), runAt: batch.runAt, fetchedAt: batch.fetchedAt,
-      source: batch.source, model: batch.model, dates: batch.dates, counters };
+      source: batch.source, model: batch.model, dates: batch.dates, cloudSiteCount,
+      pressureAdjustmentCount: pressureAdjustments.length, waterGrids, counters };
+    await writeFile(resolve(root, "pressure-quantization.json"), JSON.stringify(pressureAdjustments), { flag: "wx" });
     await writeFile(resolve(root, "receipt.json"), JSON.stringify(receipt, null, 2), { flag: "wx" });
     console.log(JSON.stringify(receipt));
   } else {
