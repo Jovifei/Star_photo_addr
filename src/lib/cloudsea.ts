@@ -16,9 +16,11 @@ import {
 import { CLOUD_SEA_SITES, type CloudSeaSite } from "@/lib/cloudseaSites";
 import {
   hasUsablePressureProfile,
+  isCompletePressureLevelSample,
   isThermodynamicPressureLevelSample,
 } from "@/lib/pressureIntegrity";
 import { pressureProfileAt } from "@/lib/pressureIntegrity";
+import { PRESSURE_LEVELS } from "@/lib/pressureLevels";
 import type { PressureForecastResponse, PressureLevelSample } from "@/lib/pressure";
 import {
   PRESSURE_PROVIDER_QUALITY_SCHEMA,
@@ -104,6 +106,13 @@ export interface CloudSeaSurfaceSummary {
   failedSites: number;
 }
 
+/** Full 17-level pressure completeness, counted separately from score output. */
+export interface CloudSeaFullPressureSummary {
+  /** Sites whose every morning and evening target hour has all 17 levels complete. */
+  completeSites: number;
+  totalSites: number;
+}
+
 export function hasValidCloudSeaCoverageCounts(
   summary: CloudSeaSurfaceSummary | CloudSeaPressureSummary | null | undefined,
   expectedSiteCount: number,
@@ -169,6 +178,8 @@ export interface CloudSeaSnapshot {
   };
   surface?: CloudSeaSurfaceSummary;
   pressure?: CloudSeaPressureSummary;
+  /** Actual 17-level completeness; never used to suppress a real low score. */
+  pressureFull17?: CloudSeaFullPressureSummary;
   sites: Record<string, CloudSeaSiteScore>;
 }
 
@@ -1016,6 +1027,16 @@ export function buildCloudSeaSnapshot(
     totalSites - availableSites,
     Object.keys(pressureErrors).length,
   );
+  const full17CompleteSites = CLOUD_SEA_SITES.filter((site) => {
+    const response = pressureBySite[site.id];
+    if (!response || response.stale || response.model !== model) return false;
+    return [[5, 6, 7, 8], [17, 18, 19]].every(hours => hours.every(hour => {
+      const time = `${date}T${String(hour).padStart(2, "0")}:00`;
+      const profile = pressureProfileAt(response, time);
+      return profile !== null && profile.length === PRESSURE_LEVELS.length &&
+        profile.every(isCompletePressureLevelSample);
+    }));
+  }).length;
 
   return {
     scoreVersion: CLOUD_SEA_SCORE_VERSION,
@@ -1081,6 +1102,10 @@ export function buildCloudSeaSnapshot(
       totalSites,
       failedSites: Math.min(totalSites, failedSites),
     },
+    // Completeness evidence stays separate from scoring eligibility. A site
+    // with fewer than 17 complete levels can still publish a real score under
+    // the original >=6-level rule; it simply is not "full 17-level complete".
+    pressureFull17: { completeSites: full17CompleteSites, totalSites },
     sites: sitesRecord,
   };
 }

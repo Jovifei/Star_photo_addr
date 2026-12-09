@@ -1,10 +1,19 @@
 import { spawn } from "node:child_process";
 import { createServer, request } from "node:http";
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createManualPublicRefresh } from "./manual-om-refresh.mjs";
+import {
+  qualificationMessage,
+  readActivePointer,
+  restoreActivePointer,
+  sameDates,
+  targetDates,
+  validateActivePointer,
+  writeActivePointer,
+} from "./batch-qualification.mjs";
 
 const [runtimePath, statePath, guardPath, candidate, host = "127.0.0.1", externalPort = "18615", internalPort = "18616",
   standbyPort, refreshPath] =
@@ -81,15 +90,58 @@ function drain(backend) {
   if (backend.retired && backend.readers === 0) backend.child.kill();
 }
 
-async function activate(state, batch) {
+async function verifyBackendBatch(backend, dates, contract) {
+  for (const date of dates) {
+    const response = await fetch(
+      backend.origin + "/api/cloudsea/snapshot?date=" + encodeURIComponent(date) + "&model=gfs&cache_only=1&allow_partial=1",
+      { signal: AbortSignal.timeout(15_000) },
+    );
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body || body.date !== date || body.model !== "gfs" ||
+        body.scoreVersion !== contract?.scoreVersion ||
+        body.surface?.availableSites !== body.surface?.totalSites ||
+        body.pressure?.availableSites !== body.pressure?.totalSites) {
+      throw new Error("新批读回日期或覆盖不一致：" + date);
+    }
+  }
+}
+
+async function activate(state, batch, qualification) {
+  if (!qualification?.qualified || qualification.batchId !== batch ||
+      !Array.isArray(qualification.dates) || qualification.dates.length !== 2) {
+    throw new Error(qualificationMessage(qualification));
+  }
+  if (!sameDates(qualification.dates, targetDates())) {
+    throw new Error("公开气象批次跨上海午夜，已放弃启用");
+  }
+  const previousPointerText = await readFile(pointer, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
   const port = active.port === internalPort ? standbyPort : internalPort;
   const next = await startBackend(state, port, batch);
   try {
-    if (closing) throw new Error("Preview is shutting down");
-    const temporary = resolve(refreshRoot, batch, "active.json");
-    await writeFile(temporary, JSON.stringify({ batch }), { flag: "wx" });
-    await rename(temporary, pointer);
+    await verifyBackendBatch(next, qualification.dates, qualification.summary?.contract);
+    if (!sameDates(qualification.dates, targetDates())) {
+      throw new Error("公开气象批次跨上海午夜，已放弃启用");
+    }
+    const pointerBody = {
+      batch,
+      dates: [...qualification.dates],
+      activatedAt: new Date().toISOString(),
+      qualification: {
+        runAt: qualification.summary?.runAt,
+        traffic: qualification.summary?.traffic,
+        coverageByDate: qualification.summary?.coverageByDate,
+      },
+    };
+    await writeActivePointer(refreshRoot, pointerBody);
+    const readBack = await readActivePointer(refreshRoot);
+    if (!readBack || readBack.batch !== batch || !sameDates(readBack.dates, qualification.dates)) {
+      throw new Error("活动指针读回批号或日期不一致");
+    }
   } catch (error) {
+    await restoreActivePointer(refreshRoot, previousPointerText).catch(() => undefined);
     next.child.kill();
     throw error;
   }
@@ -99,7 +151,7 @@ async function activate(state, batch) {
   drain(previous);
 }
 
-const manual = refreshRoot && createManualPublicRefresh(refreshRoot, publicOrigin, activate);
+let manual = null;
 const proxy = createServer((incoming, outgoing) => {
   const backend = active;
   let url;
@@ -168,19 +220,17 @@ try {
   let batch = "initial";
   if (refreshRoot) {
     await mkdir(refreshRoot, { recursive: true });
-    const saved = await readFile(pointer, "utf8").catch((error) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (saved) {
-      batch = JSON.parse(saved).batch;
-      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(batch)) {
-        throw new Error("Invalid active public weather batch");
-      }
+    const validation = await validateActivePointer({ refreshRoot, now: Date.now() });
+    if (!validation.valid) {
+      throw new Error("活动公开天气批次未通过启用资格校验：" + validation.issues.slice(0, 4).join("；"));
+    }
+    if (validation.pointer) {
+      batch = validation.pointer.batch;
       seed = resolve(refreshRoot, batch, "state");
     }
   }
   active = await startBackend(seed, internalPort, batch);
+  manual = refreshRoot ? createManualPublicRefresh(refreshRoot, publicOrigin, activate, { initialBatch: batch }) : null;
   proxy.listen(Number(externalPort), host, () => console.log("Manual Open-Meteo AWS preview " + publicOrigin + " " + candidate));
 } catch (error) {
   shutdown();

@@ -156,4 +156,35 @@ describe("CloudSea source coverage cache gate", () => {
     expect(snapshot.sites[pollutedSite.id]!.morning.pressureStatus).toBe("partial");
     expect(hasCompleteCloudSeaCoverage(snapshot.pressure, siteCount)).toBe(false);
   });
+
+  it("counts full 17-level completeness separately from the original >=6-level score rule", () => {
+    const hourly = {
+      time: windowTimes,
+      cloud_cover_low: windowTimes.map(() => 90),
+      cloud_cover_mid: windowTimes.map(() => 5),
+      cloud_cover_high: windowTimes.map(() => 5),
+      relative_humidity_2m: windowTimes.map(() => 95),
+      wind_speed_10m: windowTimes.map(() => 2),
+      precipitation: windowTimes.map(() => 0),
+    };
+    const pressure = Object.fromEntries(
+      CLOUD_SEA_SITES.map(site => [site.id, pressureFor(site.id)]),
+    );
+    const sparseSite = CLOUD_SEA_SITES[0]!;
+    // The original score rule accepts six complete levels. The site still
+    // scores, but it is not "full 17-level complete".
+    pressure[sparseSite.id]!.profiles[windowTimes[0]!] =
+      cleanProfile.map((sample, index) => index < 6 ? sample : {
+        ...sample, cloudCover: null, humidity: null, temperature: null, heightMsl: null,
+      });
+    const snapshot = buildCloudSeaSnapshot(
+      "2026-10-22",
+      "gfs",
+      { "2026-10-22": Object.fromEntries(CLOUD_SEA_SITES.map(site => [site.id, hourly])) },
+      pressure,
+    );
+    expect(snapshot.pressure?.availableSites).toBe(siteCount);
+    expect(snapshot.pressureFull17).toEqual({ completeSites: siteCount - 1, totalSites: siteCount });
+    expect(snapshot.sites[sparseSite.id]!.morning.score).not.toBeNull();
+  });
 });

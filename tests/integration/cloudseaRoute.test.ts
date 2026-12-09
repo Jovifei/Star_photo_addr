@@ -1219,6 +1219,31 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(first.morning.pressureStatus).toBe("unavailable");
   });
 
+  it("keeps the last complete batch when the managed channel times out", async () => {
+    const date = "2026-12-05";
+    const query = `date=${date}&model=gfs`;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-02T16:53:19Z"));
+    const fetchMock = successfulFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const first = await (await GET(request(query))).json();
+    expect(first.pressure.availableSites).toBe(CLOUD_SEA_SITES.length);
+
+    fetchMock.mockImplementation(async () => {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    });
+    vi.advanceTimersByTime(31 * 60_000);
+    const response = await GET(request(query));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Cloudsea-Cache")).toBe("stale-on-error");
+    const retained = await response.json();
+    expect(retained).toMatchObject({
+      stale: true, generatedAt: first.generatedAt, pressure: first.pressure, sites: first.sites,
+    });
+    expect(retained.refreshError).toMatch(/超时|abort/i);
+  });
+
   it("does not serve an arbitrarily old in-memory snapshot after upstream failure", async () => {
     let now = Date.parse("2026-09-06T00:00:00.000Z");
     vi.spyOn(Date, "now").mockImplementation(() => now);

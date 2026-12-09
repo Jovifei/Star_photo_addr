@@ -29,6 +29,8 @@ CLOUD_HOURS = {5, 6, 7, 8, 17, 18, 19}
 WORKERS = 12
 SPATIAL_RANGE_BLOCK = 2048
 SPATIAL_METADATA_TAIL = 65536
+RETRY_ATTEMPTS = 3
+TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 
 
 class TrafficBudget:
@@ -38,6 +40,8 @@ class TrafficBudget:
         self.bytes = 0
         self.started = monotonic.monotonic()
         self.lock = threading.Lock()
+        self.object_lock = threading.Lock()
+        self.objects = {}
 
     def reserve(self, size=0, ranged=False):
         with self.lock:
@@ -46,6 +50,30 @@ class TrafficBudget:
             self.bytes += size
             if self.requests > 12_000 or self.bytes > 36 * 1024 * 1024 or monotonic.monotonic() - self.started > 720:
                 raise RuntimeError("Open Data request, byte or time limit reached")
+
+    def note_object(self, path, size, etag):
+        if not etag:
+            raise RuntimeError("Open Data object lacks an ETag")
+        with self.object_lock:
+            entry = self.objects.setdefault(path, {
+                "path": path, "bytes": 0, "etag": str(etag), "rangeRequests": 0, "rangeBytes": 0,
+            })
+            entry["etag"] = str(etag)
+            if size is not None:
+                entry["size"] = int(size)
+
+    def note_range(self, path, byte_count):
+        with self.object_lock:
+            entry = self.objects.setdefault(path, {
+                "path": path, "bytes": 0, "etag": "", "rangeRequests": 0, "rangeBytes": 0,
+            })
+            entry["rangeRequests"] += 1
+            entry["rangeBytes"] += int(byte_count)
+            entry["bytes"] += int(byte_count)
+
+    def object_report(self):
+        with self.object_lock:
+            return sorted((dict(value) for value in self.objects.values()), key=lambda item: item["path"])
 
     def report(self):
         return {
@@ -69,25 +97,52 @@ class OpenDataReader:
     def __exit__(self, *_):
         self.session.close()
 
+    def request(self, method, url, *, size=0, ranged=False, headers=None, timeout=(6, 18)):
+        """Retry transient source failures with bounded backoff inside the budget."""
+        last_error = None
+        for attempt in range(RETRY_ATTEMPTS):
+            delay = 0.5 * (2 ** attempt)
+            self.budget.reserve(size, ranged)
+            try:
+                response = self.session.request(
+                    method, url, headers=headers or {}, timeout=timeout,
+                    allow_redirects=False, stream=True,
+                )
+            except requests.RequestException as error:
+                last_error = error
+            else:
+                if response.status_code not in TRANSIENT_STATUS:
+                    return response
+                retry_after = response.headers.get("Retry-After")
+                response.close()
+                last_error = RuntimeError(f"Open Data transient status {response.status_code}")
+                try:
+                    delay = float(retry_after)
+                except (TypeError, ValueError):
+                    pass
+            if attempt + 1 < RETRY_ATTEMPTS:
+                monotonic.sleep(min(30.0, max(0.5, delay)))
+        raise last_error if last_error else RuntimeError("Open Data request failed")
+
     def json(self, url):
-        self.budget.reserve()
-        with self.session.get(url, timeout=(6, 18), allow_redirects=False, stream=True) as response:
+        with self.request("GET", url, timeout=(6, 18)) as response:
             response.raise_for_status()
             if response.status_code != 200:
                 raise RuntimeError("Unexpected metadata response")
             data = response.raw.read(262_145)
             if len(data) > 262_144:
                 raise RuntimeError("Open Data metadata exceeds the limit")
+            self.budget.note_object(url, len(data), response.headers.get("ETag"))
             return json.loads(data)
 
     def size(self, path):
         if path not in self.objects:
-            self.budget.reserve()
-            with self.session.head(path, timeout=(6, 16), allow_redirects=False) as response:
+            with self.request("HEAD", path, timeout=(6, 16)) as response:
                 response.raise_for_status()
                 if response.status_code != 200 or not response.headers.get("ETag"):
                     raise RuntimeError("Open Data object has an unexpected identity")
                 self.objects[path] = (int(response.headers["Content-Length"]), response.headers["ETag"])
+                self.budget.note_object(path, self.objects[path][0], self.objects[path][1])
         return self.objects[path][0]
 
     def cat_file(self, path, start=None, end=None, **_):
@@ -119,14 +174,14 @@ class OpenDataReader:
 
     def download_range(self, path, start, end):
         total, etag = self.objects[path]
-        self.budget.reserve(end - start, ranged=True)
         headers = {"Range": f"bytes={start}-{end - 1}", "If-Match": etag, "Accept-Encoding": "identity"}
-        with self.session.get(path, headers=headers, timeout=(6, 18), allow_redirects=False, stream=True) as response:
+        with self.request("GET", path, size=end - start, ranged=True, headers=headers, timeout=(6, 18)) as response:
             if response.status_code != 206 or response.headers.get("Content-Range") != f"bytes {start}-{end - 1}/{total}":
                 raise RuntimeError(f"Open Data range rejected ({response.status_code})")
             body = response.raw.read(end - start + 1)
             if len(body) != end - start:
                 raise RuntimeError("Incomplete Open Data range")
+            self.budget.note_range(path, end - start)
             return body
 
 
@@ -233,7 +288,8 @@ def read_surface(field, prefix, points, select, budget):
     with OpenDataReader(budget) as backend, OmFileReader.from_fsspec(backend, url) as root:
         if len(root.shape) != 3:
             raise ValueError(f"Open Data surface array {field} has no time axis")
-        return field, read_points(root, points, select)
+        values = read_points(root, points, select)
+        return field, values, [root.compression_name, root.scale_factor, root.add_offset]
 
 
 def read_terrain(domain, points, budget):
@@ -277,8 +333,9 @@ def main():
             domain: reader.json(f"{BUCKET}/data_spatial/{domain}/latest.json")
             for domain in (SURFACE, PRESSURE)
         }
-        reference = parse_utc(metas[SURFACE]["reference_time"])
-        if (parse_utc(metas[PRESSURE]["reference_time"]) != reference or
+        references = {domain: parse_utc(metas[domain]["reference_time"]) for domain in (SURFACE, PRESSURE)}
+        reference = references[SURFACE]
+        if (references[PRESSURE] != reference or
                 not all(item["completed"] for item in metas.values()) or
                 not timedelta(0) <= started - reference <= timedelta(hours=18)):
             raise RuntimeError("No matching recent complete surface and pressure run")
@@ -304,7 +361,12 @@ def main():
                         for name in SURFACE_FIELDS}
         terrain_p = pool.submit(read_terrain, PRESSURE, pressure_points, budget)
         terrain_s = pool.submit(read_terrain, SURFACE, surface_points, budget)
-        surface = dict(job.result() for job in surface_jobs)
+        surface = {}
+        surface_encoding = {}
+        for job in surface_jobs:
+            field, values, encoding = job.result()
+            surface[field] = values
+            surface_encoding[field] = encoding
         print(f"Public surface read complete: {budget.report()}", flush=True)
         with OpenDataReader(budget) as backend, OmFileReader.from_fsspec(backend, spatial_url(reference, pressure_times[0])) as root:
             order = spatial_order(root)
@@ -336,9 +398,14 @@ def main():
     fire_surface = {key: surface[key] for key in SHARED_FIELDS}
     payload = {
         "version": 1, "source": "open-meteo-s3", "model": "gfs", "runAt": utc_text(reference),
-        "fetchedAt": utc_text(started), "dates": [day.isoformat() for day in days],
+        "fetchedAt": utc_text(started), "completedAt": utc_text(datetime.now(timezone.utc)),
+        "dates": [day.isoformat() for day in days],
         "times": [int(value.timestamp()) for value in times], "tile": selected,
         "cloudSeaScope": scope, "pressureEncoding": pressure_encoding,
+        "surfaceEncoding": surface_encoding,
+        "referenceByDomain": {SURFACE: utc_text(references[SURFACE]), PRESSURE: utc_text(references[PRESSURE])},
+        "sourceObjects": budget.object_report(),
+        "limits": {"workers": WORKERS, "requests": 12_000, "rangeBytes": 36 * 1024 * 1024, "seconds": 720},
         "cloudSea": {
             site["id"]: {
                 "surface": grid_record(grid_point(site, SURFACE), s_terrain, cloud_surface, SURFACE),
