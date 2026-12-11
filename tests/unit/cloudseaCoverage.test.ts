@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { CLOUD_SEA_SITES } from "@/lib/cloudseaSites";
-import { buildCloudSeaSnapshot, hasCompleteCloudSeaCoverage } from "@/lib/cloudsea";
+import {
+  CLOUD_SEA_EMPTY_WINDOW,
+  buildCloudSeaSnapshot,
+  hasCompleteCloudSeaCoverage,
+  withholdExpiredCloudSeaScores,
+  type CloudSeaSnapshot,
+} from "@/lib/cloudsea";
+import { CLOUD_SEA_SNAPSHOT_RETENTION_MS } from "@/lib/snapshotProvenance";
 import {
   PRESSURE_LEVELS,
   type PressureForecastResponse,
@@ -157,8 +164,7 @@ describe("CloudSea source coverage cache gate", () => {
     expect(hasCompleteCloudSeaCoverage(snapshot.pressure, siteCount)).toBe(false);
   });
 
-  it("counts full 17-level completeness separately from the original >=6-level score rule", () => {
-    const hourly = {
+  it("counts full 17-level completeness separately from the original >=6-level score rule", () => {    const hourly = {
       time: windowTimes,
       cloud_cover_low: windowTimes.map(() => 90),
       cloud_cover_mid: windowTimes.map(() => 5),
@@ -186,5 +192,59 @@ describe("CloudSea source coverage cache gate", () => {
     expect(snapshot.pressure?.availableSites).toBe(siteCount);
     expect(snapshot.pressureFull17).toEqual({ completeSites: siteCount - 1, totalSites: siteCount });
     expect(snapshot.sites[sparseSite.id]!.morning.score).not.toBeNull();
+  });
+});
+
+function agedSnapshot(sourceFetchedAt: string | null): CloudSeaSnapshot {
+  const window = {
+    ...CLOUD_SEA_EMPTY_WINDOW,
+    score: 88,
+    peakScore: 91,
+    peakTime: "05:00",
+    conditionLevel: "p80" as const,
+    conditionLabel: "88/100",
+    probabilityLevel: "p80" as const,
+    probabilityLabel: "88/100",
+    pressureStatus: "available" as const,
+    coverage: { expectedHours: 4, surfaceValidHours: 4, scoreableHours: 4, pressureHours: 4 },
+  };
+  return {
+    date: "2026-10-22", model: "gfs", generatedAt: "2026-10-22T06:40:00Z",
+    source: "test", stale: false,
+    provenance: { version: 1, sourcesBySite: {
+      alpha: [{ provider: "Open-Meteo", dataset: "surface", model: "gfs",
+        sourceFetchedAt, providerRunAt: "2026-10-22T00:00:00Z", observedAt: null }],
+    } },
+    sites: { alpha: { morning: { ...window }, evening: { ...window } } },
+  };
+}
+
+describe("CloudSea six-hour score retirement", () => {
+  const now = Date.parse("2026-10-22T12:00:00Z");
+
+  it("keeps scores through the retention boundary and retires them one millisecond later", () => {
+    const fresh = agedSnapshot(new Date(now - CLOUD_SEA_SNAPSHOT_RETENTION_MS).toISOString());
+    expect(withholdExpiredCloudSeaScores(fresh, { now })).toBe(fresh);
+    expect(withholdExpiredCloudSeaScores(fresh, { now }).sites.alpha!.morning.score).toBe(88);
+
+    const expired = withholdExpiredCloudSeaScores(
+      agedSnapshot(new Date(now - CLOUD_SEA_SNAPSHOT_RETENTION_MS - 1).toISOString()),
+      { now },
+    );
+    expect(expired.scoresExpired).toBe(true);
+    expect(expired.stale).toBe(true);
+    expect(expired.sites.alpha!.morning.score).toBeNull();
+    expect(expired.sites.alpha!.morning.peakScore).toBeNull();
+    expect(expired.sites.alpha!.morning.conditionLabel).toBeNull();
+    expect(expired.sites.alpha!.evening.score).toBeNull();
+    expect(expired.refreshError).toContain("6 小时");
+    // Non-score facts remain available as history, not as a fresh ranking.
+    expect(expired.sites.alpha!.morning.lowCloud).toBe(CLOUD_SEA_EMPTY_WINDOW.lowCloud);
+  });
+
+  it("never lets an unknown acquisition time become fresh", () => {
+    const expired = withholdExpiredCloudSeaScores(agedSnapshot(null), { now });
+    expect(expired.scoresExpired).toBe(true);
+    expect(expired.sites.alpha!.morning.score).toBeNull();
   });
 });

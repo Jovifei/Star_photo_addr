@@ -41,7 +41,12 @@ class TrafficBudget:
         self.started = monotonic.monotonic()
         self.lock = threading.Lock()
         self.object_lock = threading.Lock()
+        self.backoff_lock = threading.Lock()
+        self.cooldown_lock = threading.Lock()
+        self.cooldown_until = 0.0
         self.objects = {}
+        self.backoffs = []
+        self.requests_during_backoff = 0
 
     def reserve(self, size=0, ranged=False):
         with self.lock:
@@ -75,10 +80,45 @@ class TrafficBudget:
         with self.object_lock:
             return sorted((dict(value) for value in self.objects.values()), key=lambda item: item["path"])
 
+    def note_backoff(self, *, url, status, attempt, wait_seconds, retry_after, reason):
+        """Record every provider-directed backoff with its source and wall clock."""
+        now = monotonic.monotonic()
+        with self.cooldown_lock:
+            # One throttled request pauses the shared source for every worker.
+            self.cooldown_until = max(self.cooldown_until, now + float(wait_seconds))
+        with self.backoff_lock:
+            self.backoffs.append({
+                "source": "open-meteo-s3",
+                "at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "status": status,
+                "attempt": attempt,
+                "waitSeconds": round(float(wait_seconds), 3),
+                "retryAfter": retry_after,
+                "reason": reason,
+                "url": url,
+            })
+
+    def await_cooldown(self):
+        """Block new requests while the shared source cooldown is in force."""
+        while True:
+            with self.cooldown_lock:
+                remaining = self.cooldown_until - monotonic.monotonic()
+            if remaining <= 0:
+                return
+            monotonic.sleep(remaining)
+
+    def backoff_report(self):
+        with self.backoff_lock:
+            return [dict(value) for value in self.backoffs]
+
     def report(self):
         return {
             "requests": self.requests, "ranges": self.ranges, "rangeBytes": self.bytes,
             "seconds": round(monotonic.monotonic() - self.started, 2),
+            "backoffCount": len(self.backoffs),
+            # Requests are serialized inside one backoff wait: this counter must
+            # stay zero for the evidence to prove no in-cool-down requests.
+            "requestsDuringBackoff": self.requests_during_backoff,
         }
 
 
@@ -98,10 +138,17 @@ class OpenDataReader:
         self.session.close()
 
     def request(self, method, url, *, size=0, ranged=False, headers=None, timeout=(6, 18)):
-        """Retry transient source failures with bounded backoff inside the budget."""
+        """Retry transient source failures with provider-directed backoff inside the budget."""
         last_error = None
         for attempt in range(RETRY_ATTEMPTS):
             delay = 0.5 * (2 ** attempt)
+            status = None
+            retry_after = None
+            reason = "request failed"
+            self.budget.await_cooldown()
+            with self.budget.cooldown_lock:
+                if monotonic.monotonic() < self.budget.cooldown_until:
+                    self.budget.requests_during_backoff += 1
             self.budget.reserve(size, ranged)
             try:
                 response = self.session.request(
@@ -110,18 +157,31 @@ class OpenDataReader:
                 )
             except requests.RequestException as error:
                 last_error = error
+                reason = type(error).__name__
             else:
-                if response.status_code not in TRANSIENT_STATUS:
+                status = response.status_code
+                if status not in TRANSIENT_STATUS:
                     return response
                 retry_after = response.headers.get("Retry-After")
                 response.close()
-                last_error = RuntimeError(f"Open Data transient status {response.status_code}")
-                try:
-                    delay = float(retry_after)
-                except (TypeError, ValueError):
-                    pass
-            if attempt + 1 < RETRY_ATTEMPTS:
-                monotonic.sleep(min(30.0, max(0.5, delay)))
+                last_error = RuntimeError(f"Open Data transient status {status}")
+                reason = f"HTTP {status}"
+                parsed = retry_after_seconds(retry_after)
+                if parsed is not None:
+                    delay = parsed
+            if attempt + 1 >= RETRY_ATTEMPTS:
+                break
+            # Respect the provider's actual Retry-After. The wait is bounded only
+            # by the 720-second batch budget, never silently truncated.
+            remaining = 720.0 - (monotonic.monotonic() - self.budget.started)
+            wait = max(0.5, float(delay))
+            if wait > remaining:
+                raise RuntimeError("Retry-After exceeds the remaining public batch time budget")
+            self.budget.note_backoff(
+                url=url, status=status, attempt=attempt + 1, wait_seconds=wait,
+                retry_after=retry_after, reason=reason,
+            )
+            monotonic.sleep(wait)
         raise last_error if last_error else RuntimeError("Open Data request failed")
 
     def json(self, url):
@@ -183,6 +243,24 @@ class OpenDataReader:
                 raise RuntimeError("Incomplete Open Data range")
             self.budget.note_range(path, end - start)
             return body
+
+
+def retry_after_seconds(value):
+    """Return the provider Retry-After in seconds (numeric or HTTP-date)."""
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        target = parsedate_to_datetime(value)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        return max(0.0, (target - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def parse_utc(value):
@@ -405,6 +483,7 @@ def main():
         "surfaceEncoding": surface_encoding,
         "referenceByDomain": {SURFACE: utc_text(references[SURFACE]), PRESSURE: utc_text(references[PRESSURE])},
         "sourceObjects": budget.object_report(),
+        "backoffs": budget.backoff_report(),
         "limits": {"workers": WORKERS, "requests": 12_000, "rangeBytes": 36 * 1024 * 1024, "seconds": 720},
         "cloudSea": {
             site["id"]: {

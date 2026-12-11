@@ -1,6 +1,11 @@
 import { dataAgeMs } from "./forecastIntegrity";
 import { isValidProviderValue } from "./providerWeatherIntegrity";
-import { snapshotSourceTime, type SnapshotProvenance } from "./snapshotProvenance";
+import {
+  CLOUD_SEA_SNAPSHOT_RETENTION_MS,
+  snapshotSourceAgeMs,
+  snapshotSourceTime,
+  type SnapshotProvenance,
+} from "./snapshotProvenance";
 // Cloud-sea (云海条件指数) scoring for mountain observing sites.
 //
 // Surface cloud/RH/wind/precipitation describe whether moisture and low-cloud
@@ -180,6 +185,8 @@ export interface CloudSeaSnapshot {
   pressure?: CloudSeaPressureSummary;
   /** Actual 17-level completeness; never used to suppress a real low score. */
   pressureFull17?: CloudSeaFullPressureSummary;
+  /** True once the original acquisition is older than the six-hour retention. */
+  scoresExpired?: boolean;
   sites: Record<string, CloudSeaSiteScore>;
 }
 
@@ -310,6 +317,43 @@ function hasSurfaceWindow(window: CloudSeaWindowScore): boolean {
     isValidProviderValue("cloud_cover_high", window.highCloud) &&
     isValidProviderValue("relative_humidity_2m", window.humidity) &&
     isValidProviderValue("wind_speed_10m", window.windSpeed);
+}
+
+/**
+ * Six-hour score retirement. Freshness always comes from the original
+ * acquisition time in provenance, never from snapshot generation, cache writes
+ * or a page reload. After six hours every score leaves the display ("—" and out
+ * of the fresh ranking) while non-score weather facts stay visible as history.
+ */
+export function withholdExpiredCloudSeaScores(
+  snapshot: CloudSeaSnapshot,
+  { now = Date.now(), maxAgeMs = CLOUD_SEA_SNAPSHOT_RETENTION_MS }:
+    { now?: number; maxAgeMs?: number } = {},
+): CloudSeaSnapshot {
+  const age = snapshotSourceAgeMs(snapshot.provenance, now);
+  if (age <= maxAgeMs) return snapshot;
+  const expire = (window: CloudSeaWindowScore): CloudSeaWindowScore => ({
+    ...window,
+    score: null,
+    peakScore: null,
+    peakTime: null,
+    conditionLevel: null,
+    conditionLabel: null,
+    probabilityLevel: null,
+    probabilityLabel: null,
+    summary: "评分基于超过 6 小时前的原始采集，已退出显示；气象事实仅作历史参考。",
+  });
+  return {
+    ...snapshot,
+    stale: true,
+    scoresExpired: true,
+    refreshError: [snapshot.refreshError, "原始采集超过 6 小时，评分已退出显示"]
+      .filter(Boolean).join("；"),
+    sites: Object.fromEntries(Object.entries(snapshot.sites).map(([id, windows]) => [id, {
+      morning: expire(windows.morning),
+      evening: expire(windows.evening),
+    }])),
+  };
 }
 
 const RELOCATED_CLOUD_SEA_SITE_IDS = new Set([

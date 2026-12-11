@@ -9,7 +9,7 @@ import TopicMapSearch from "@/components/TopicMapSearch";
 import { useMobilePanelViewport } from "@/hooks/useMobilePanelViewport";
 import { useDataExpiry } from "@/hooks/useDataExpiry";
 import { nearbyDirectorySites, type Coordinate } from "@/lib/nearbyDirectorySites";
-import { CLOUD_SEA_SNAPSHOT_FRESH_MS, snapshotSourceAgeMs } from "@/lib/snapshotProvenance";
+import { CLOUD_SEA_SNAPSHOT_FRESH_MS, CLOUD_SEA_SNAPSHOT_RETENTION_MS, snapshotSourceAgeMs, singleBatchDates } from "@/lib/snapshotProvenance";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -27,6 +27,7 @@ import {
   hasValidCloudSeaCoverageCounts,
   positionBadgeTone,
   qualifyCloudSeaSnapshot,
+  withholdExpiredCloudSeaScores,
   type CloudSeaConditionLevel,
   type CloudSeaSnapshot,
   type CloudSeaWindowScore,
@@ -113,6 +114,7 @@ interface SnapshotLoadResult {
   date: string;
   snapshot: CloudSeaSnapshot | null;
   error?: string;
+  batch?: string | null;
 }
 
 function snapshotIsOld(snapshot: CloudSeaSnapshot) {
@@ -181,6 +183,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const retryAtRef = useRef(0);
   const cooldownLabel = useRef("供应商冷却中");
   const latestSnapshots = useRef(rawSnapshots);
+  const snapshotBatchRef = useRef<string | null>(null);
   const outlookCacheReads = useRef(new Map<string, Promise<CloudSeaSnapshot | null>>());
   const attemptedOutlook = useRef(new Set<string>());
   const pendingOutlookRetry = useRef(new Set<string>());
@@ -216,7 +219,9 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       const timestamp = source.sourceFetchedAt;
       if (typeof timestamp !== "string" || !/(Z|[+-]\d{2}:\d{2})$/i.test(timestamp)) return [];
       const instant = Date.parse(timestamp);
-      return Number.isFinite(instant) ? [instant + CLOUD_SEA_SNAPSHOT_FRESH_MS + 1] : [];
+      return Number.isFinite(instant)
+        ? [instant + CLOUD_SEA_SNAPSHOT_FRESH_MS + 1, instant + CLOUD_SEA_SNAPSHOT_RETENTION_MS + 1]
+        : [];
     })),
   ), [rawSnapshots]);
   const expiryRevision = useDataExpiry(sourceDeadlines);
@@ -233,10 +238,10 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     void expiryRevision;
     return Object.fromEntries(Object.entries(rawSnapshots)
       .filter(([date, snapshot]) => snapshot.date === date && snapshot.model === model)
-      .map(([date, snapshot]) => [date, {
+      .map(([date, snapshot]) => [date, withholdExpiredCloudSeaScores({
         ...snapshot,
         stale: snapshotIsOld(snapshot),
-      }]));
+      }, { maxAgeMs: CLOUD_SEA_SNAPSHOT_RETENTION_MS })]));
   }, [rawSnapshots, expiryRevision, model]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -315,6 +320,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           if (controller.signal.aborted) return;
           let lastError: string | undefined = "云海快照不可用";
           let snapshot: CloudSeaSnapshot | null = null;
+          let lastBatch: string | null = null;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             if (controller.signal.aborted) return;
             try {
@@ -324,6 +330,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 signal: controller.signal,
               });
               providerCooldown = recordCooldown(response);
+              const responseBatch = response.ok ? response.headers.get("X-Star-Weather-Batch") : null;
+              lastBatch = responseBatch;
               const payload = (await response.json().catch(() => null)) as
                 | (CloudSeaSnapshot & { error?: string })
                 | null;
@@ -366,12 +374,28 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               await new Promise((resolve) => setTimeout(resolve, 600));
             }
           }
-          results.push({ date, snapshot, error: lastError });
+          results.push({ date, snapshot, error: lastError, batch: lastBatch });
           if (providerCooldown) {
-            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期" });
+            for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期", batch: null });
             break;
           }
         }
+
+        // A manual public-weather preview tags every snapshot with its batch.
+        // Never merge two publication batches into one page: an old tab that
+        // was mid-refresh when a new batch activated keeps a single batch.
+        const selection = singleBatchDates(results.map(({ date, batch }) => ({ date, batch: batch ?? null })));
+        const rejectedDates = new Set(selection.rejectedDates);
+        if (rejectedDates.size) {
+          for (const result of results) {
+            if (!rejectedDates.has(result.date) || !result.snapshot) continue;
+            result.snapshot = null;
+            result.error = "批次切换中，本日期未纳入当前批次，请重试";
+          }
+        }
+        const batchSwitched = Boolean(selection.batch && snapshotBatchRef.current && selection.batch !== snapshotBatchRef.current);
+        if (selection.batch) snapshotBatchRef.current = selection.batch;
+        const mixedBatchNotice = batchSwitched ? [`已切换到新批 ${selection.batch}，旧批次数据已移除`] : [];
 
         if (
           controller.signal.aborted ||
@@ -389,9 +413,11 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         const valid = Object.fromEntries(
           validEntries.map(({ date, snapshot }) => [date, snapshot]),
         ) as Record<string, CloudSeaSnapshot>;
-        setSnapshots((previous) => snapshotEpoch.current === epoch ? { ...previous, ...valid } : previous);
+        setSnapshots((previous) => snapshotEpoch.current === epoch
+          ? { ...(batchSwitched ? {} : previous), ...valid }
+          : previous);
 
-        const notices: string[] = [];
+        const notices: string[] = [...mixedBatchNotice];
         for (const result of results) {
           if (!result.snapshot) {
             notices.push(
@@ -472,6 +498,9 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         const result = await requestOutlookDate(date, model, true, controller.signal).catch(() => null);
         if (controller.signal.aborted || !result?.snapshot) return null;
         const snapshot = result.snapshot;
+        const batch = result.response.headers.get("X-Star-Weather-Batch");
+        if (batch && snapshotBatchRef.current && batch !== snapshotBatchRef.current) return null;
+        if (batch && !snapshotBatchRef.current) snapshotBatchRef.current = batch;
         setSnapshots((previous) => {
           if (snapshotEpoch.current !== epoch) return previous;
           const current = previous[date];
@@ -506,7 +535,10 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           attemptedOutlook.current.add(key);
           const result = await requestOutlookDate(date, model, false, controller.signal).catch(() => null);
           if (controller.signal.aborted) return;
-          if (result?.snapshot) {
+          const resultBatch = result?.response.headers.get("X-Star-Weather-Batch") ?? null;
+          const batchConflict = Boolean(resultBatch && snapshotBatchRef.current && resultBatch !== snapshotBatchRef.current);
+          if (result?.snapshot && !batchConflict) {
+            if (resultBatch && !snapshotBatchRef.current) snapshotBatchRef.current = resultBatch;
             const accepted = result.snapshot;
             setSnapshots((previous) => snapshotEpoch.current === epoch ? { ...previous, [date]: accepted } : previous);
           }
@@ -732,7 +764,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         snapshotRequestIdRef.current += 1;
         snapshotControllerRef.current?.abort();
         snapshotControllerRef.current = null;
-        setSnapshots((previous) => ({ ...previous, ...Object.fromEntries(results) }));
+        snapshotBatchRef.current = id;
+        setSnapshots({ ...Object.fromEntries(results) });
         setLoading(false);
         setRefreshing(false);
         setPrimarySettled(currentPrimaryKey.current);
@@ -963,26 +996,51 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                   </span>
                 </div>
               ) : !loading && rankedSites.length === 0 ? (
-                <div
-                  style={{
-                    padding: "48px 16px",
-                    textAlign: "center",
-                    color: "var(--cs-muted)",
-                  }}
-                >
-                  <p style={{ margin: "0 0 12px", fontSize: "13px" }}>
-                    真实云海气象数据暂不可用，请点击重试
-                  </p>
-                  <button
-                    type="button"
-                    className="cloudsea-refresh"
-                    onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
-                    disabled={manualPublicWeather ? manualProgress !== null : cooling}
-                    style={{ margin: "0 auto" }}
+                <>
+                  <div
+                    style={{
+                      padding: "32px 16px",
+                      textAlign: "center",
+                      color: "var(--cs-muted)",
+                    }}
                   >
-                    <RefreshCw size={14} /> 重新获取数据
-                  </button>
-                </div>
+                    <p style={{ margin: "0 0 12px", fontSize: "13px" }}>
+                      真实云海气象数据暂不可用，请点击重试
+                    </p>
+                    <button
+                      type="button"
+                      className="cloudsea-refresh"
+                      onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
+                      disabled={manualPublicWeather ? manualProgress !== null : cooling}
+                      style={{ margin: "0 auto" }}
+                    >
+                      <RefreshCw size={14} /> 重新获取数据
+                    </button>
+                  </div>
+                  {/* Without a qualified batch the catalogue places and their
+                      detail entry remain reachable; only the score is missing. */}
+                  {CLOUD_SEA_SITES.map((site) => (
+                    <button
+                      type="button"
+                      key={site.id}
+                      className="cloudsea-card"
+                      onClick={() => handleSelectSite(site.id)}
+                    >
+                      <div className="cloudsea-card-header">
+                        <div className="cloudsea-card-title">
+                          <span className="cloudsea-card-name">{site.name}</span>
+                          <span className="cloudsea-card-sub">
+                            {site.province} · 海拔 {site.altitude}m · {site.viewpoint}
+                          </span>
+                        </div>
+                        <div className="cloudsea-card-score">
+                          <span className="cloudsea-score-badge" data-level="unknown">—</span>
+                          <small className="cloudsea-score-state">数据缺失</small>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </>
               ) : !hasPublishedScore ? (
                 <div className="cloudsea-empty-no-score">
                   当前时段暂无可发布的云海条件指数

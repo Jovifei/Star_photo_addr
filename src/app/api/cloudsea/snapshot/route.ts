@@ -11,6 +11,7 @@ import {
   hasValidCloudSeaCoverageCounts,
   presentCloudSeaSnapshot,
   qualifyCloudSeaSnapshot,
+  withholdExpiredCloudSeaScores,
   type CloudSeaSnapshot,
   type CloudSeaWindowScore,
 } from "@/lib/cloudsea";
@@ -33,7 +34,7 @@ import type { ForecastModel } from "@/lib/types";
 export const dynamic = "force-dynamic";
 function snapshotJson(value: unknown, init?: ResponseInit) {
   if (value && typeof value === "object" && "sites" in value && "generatedAt" in value) {
-    const snapshot = qualifyCloudSeaSnapshot(value as CloudSeaSnapshot);
+    const snapshot = withholdExpiredCloudSeaScores(qualifyCloudSeaSnapshot(value as CloudSeaSnapshot));
     return NextResponse.json(snapshotTransport({ ...snapshot, stale: snapshot.stale || Boolean(snapshot.coverageFallback) || !Number.isFinite(snapshotSourceAgeMs(snapshot.provenance)) }), init);
   }
   return NextResponse.json(value, init);

@@ -117,17 +117,19 @@ function makeSnapshot(date, {
 }
 
 function makeReceipt(dates, overrides = {}) {
+  const targetHours = [5, 6, 7, 8, 17, 18, 19];
+  const pressureObject = (date, hour) => {
+    const value = new Date(Date.parse(`${date}T${String(hour).padStart(2, "0")}:00:00+08:00`));
+    const pad = (number) => String(number).padStart(2, "0");
+    return `/data_spatial/ncep_gfs025/${value.toISOString().slice(0, 10).replaceAll("-", "/")}/${pad(value.getUTCHours())}00Z/${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}T${pad(value.getUTCHours())}00.om`;
+  };
   const objects = [
-    "/data_spatial/ncep_gfs025/2026/12/09/0600Z/2026-12-10T0500.om",
-    "/data_spatial/ncep_gfs025/2026/12/09/0600Z/2026-12-10T0600.om",
-    "/data_run/ncep_gfs013/2026/12/09/0600Z/cloud_cover_low.om",
+    ...dates.flatMap((date) => targetHours.map((hour) => pressureObject(date, hour))),
+    "/data_spatial/ncep_gfs025/latest.json",
+    ...SURFACE_READ_FIELDS.map((field) => `/data_run/ncep_gfs013/2026/12/09/0600Z/${field}.om`),
+    "/data_run/ncep_gfs013/2026/12/09/0600Z/meta.json",
     "/data/ncep_gfs013/static/HSURF.om",
     "/data/ncep_gfs025/static/HSURF.om",
-    "/data_spatial/ncep_gfs025/2026/12/09/0600Z/2026-12-10T0700.om",
-    "/data_spatial/ncep_gfs025/2026/12/09/0600Z/2026-12-10T0800.om",
-    "/data_spatial/ncep_gfs025/2026/12/09/0600Z/2026-12-10T1700.om",
-    "/data_run/ncep_gfs013/2026/12/09/0600Z/cloud_cover_mid.om",
-    "/data_run/ncep_gfs013/2026/12/09/0600Z/cloud_cover_high.om",
   ].map((objectPath, index) => ({ path: objectPath, etag: `"etag-${index}"`, bytes: 100 + index, rangeRequests: 1, rangeBytes: 100 + index }));
   const counters = {};
   const completenessByDate = {};
@@ -147,7 +149,13 @@ function makeReceipt(dates, overrides = {}) {
         full17CompleteSites: CATALOGUE.length, bothCompleteSites: CATALOGUE.length,
         missingSurfaceSiteIds: [], missingPressureSiteIds: [], missingFull17SiteIds: [],
       },
-      perSite: {},
+      perSite: Object.fromEntries(CATALOGUE.map((site) => [site.id, {
+        surface: { morning: true, evening: true },
+        pressure: {
+          morning: { expectedHours: 4, usableHours: 4, full17Hours: 4 },
+          evening: { expectedHours: 3, usableHours: 3, full17Hours: 3 },
+        },
+      }])),
     };
   }
   const receipt = {
@@ -157,7 +165,7 @@ function makeReceipt(dates, overrides = {}) {
     referenceByDomain: { ncep_gfs013: RUN_AT, ncep_gfs025: RUN_AT },
     surfaceEncoding: Object.fromEntries(SURFACE_READ_FIELDS.map((field) => [field, ["pfor_delta_2d_int16", 1, 0]])),
     pressureEncoding: Object.fromEntries(PRESSURE_FIELDS.map((field) => [field, ["pfor_delta_2d_int16", 0.975, 0]])),
-    sourceObjects: objects, limits: { ...PUBLIC_BATCH_LIMITS },
+    sourceObjects: objects, limits: { ...PUBLIC_BATCH_LIMITS }, backoffs: [],
     traffic: { requests: 5000, ranges: 4900, rangeBytes: 20 * 1024 * 1024, seconds: 200 },
     pressureAdjustmentCount: 0, pressureProviderIssueCount: 0, waterGrids: [],
     completeness: { byDate: completenessByDate }, counters,
@@ -295,6 +303,80 @@ test("pointer write is read back and invalid pointer batches fail closed", async
     await writeFile(snapshotFile, JSON.stringify({ ...JSON.parse(await readFile(snapshotFile, "utf8")), date: "2026-12-09" }));
     const invalid = await validateActivePointer({ refreshRoot: root, now: NOW });
     assert.equal(invalid.valid, false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("rejects a candidate without per-site completeness evidence", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "batch-gate-"));
+  try {
+    const dir = await writeBatch(root, batchId(1), {
+      receiptOverrides: {
+        completeness: {
+          byDate: Object.fromEntries(DATES.map((date) => [date, {
+            cloudSea: {
+              surfaceCompleteSites: CATALOGUE.length, usableCompleteSites: CATALOGUE.length,
+              full17CompleteSites: CATALOGUE.length, bothCompleteSites: CATALOGUE.length,
+              missingSurfaceSiteIds: [], missingPressureSiteIds: [], missingFull17SiteIds: [],
+            },
+            perSite: {},
+          }])),
+        },
+      },
+    });
+    const result = await qualifyBatchDirectory({ batchDir: dir, dates: DATES, catalogue: CATALOGUE, now: NOW });
+    assert.equal(result.qualified, false);
+    assert.ok(result.issues.some((issue) => issue.includes("逐地点完整性明细不足")), result.issues.join("\n"));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("rejects a candidate missing one target-hour pressure object", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "batch-gate-"));
+  try {
+    const receipt = makeReceipt(DATES);
+    receipt.sourceObjects = receipt.sourceObjects.filter((object) =>
+      !object.path.endsWith("2026-12-10T2100.om"));
+    const dir = await writeBatch(root, batchId(1), { receiptOverrides: { sourceObjects: receipt.sourceObjects } });
+    const result = await qualifyBatchDirectory({ batchDir: dir, dates: DATES, catalogue: CATALOGUE, now: NOW });
+    assert.equal(result.qualified, false);
+    assert.ok(result.issues.some((issue) => issue.includes("缺少目标时次压力原始对象")), result.issues.join("\n"));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("records source-directed backoffs and rejects a malformed ledger", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "batch-gate-"));
+  try {
+    const backoffs = [{ source: "open-meteo-s3", at: "2026-12-09T06:20:00Z",
+      status: 429, attempt: 1, waitSeconds: 12.5, retryAfter: "12", reason: "HTTP 429",
+      url: "https://openmeteo.s3.amazonaws.com/data_spatial/ncep_gfs025/latest.json" }];
+    const good = await writeBatch(root, batchId(1), { receiptOverrides: { backoffs } });
+    const accepted = await qualifyBatchDirectory({ batchDir: good, dates: DATES, catalogue: CATALOGUE, now: NOW });
+    assert.equal(accepted.qualified, true, accepted.issues.join("\n"));
+    const bad = await writeBatch(root, batchId(2), { receiptOverrides: { backoffs: [{ source: "", at: "invalid" }] } });
+    const rejected = await qualifyBatchDirectory({ batchDir: bad, dates: DATES, catalogue: CATALOGUE, now: NOW });
+    assert.equal(rejected.qualified, false);
+    assert.ok(rejected.issues.some((issue) => issue.includes("退避账本")), rejected.issues.join("\n"));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("consecutive failed refreshes keep the active and previous qualified batch", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "batch-refresh-"));
+  const previous = batchId(33);
+  await writeBatch(root, previous, { dates: ["2026-12-10", "2026-12-11"] });
+  await writeActivePointer(root, { batch: previous, dates: ["2026-12-10", "2026-12-11"], activatedAt: "2026-12-09T06:40:00Z" });
+  const current = new Date("2026-12-09T07:00:00Z");
+  const pipeline = fakePipeline({ clock: () => current, failFetch: true });
+  const refresh = createManualPublicRefresh(root, "http://origin", async () => { throw new Error("must not activate"); }, {
+    run: pipeline.run, clock: () => current, initialBatch: previous,
+  });
+  try {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const started = post(refresh);
+      const job = await waitForJob(refresh, started.body.id);
+      assert.equal(job.state, "error");
+      const pointer = await readActivePointer(root);
+      assert.equal(pointer.batch, previous);
+      await assert.doesNotReject(readFile(path.join(root, previous, "catalogue.json"), "utf8"));
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

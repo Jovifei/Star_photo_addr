@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { snapshotSourceAgeMs, snapshotSourceTime, snapshotTransport } from "@/lib/snapshotProvenance";
+import { singleBatchDates, snapshotSourceAgeMs, snapshotSourceTime, snapshotTransport } from "@/lib/snapshotProvenance";
 import { buildFireGlowSnapshot } from "@/lib/fireglow";
 it("retains source acquisition time across later snapshot generation and cache transport", () => {
   vi.useFakeTimers(); vi.setSystemTime("2026-10-07T12:00:00Z");
@@ -44,4 +44,23 @@ it("marks an impossible source calendar date stale during snapshot construction"
     expect(snapshot.stale).toBe(true);
     expect(snapshot.sourceQuality?.staleScope).toBe("site");
   } finally { vi.useRealTimers(); }
+});
+it("keeps one page on a single publication batch and rejects mixed dates", () => {
+  // Ordinary API responses carry no batch id and are never constrained.
+  expect(singleBatchDates([{ date: "2026-12-11", batch: null }, { date: "2026-12-12", batch: null }]))
+    .toEqual({ batch: null, acceptedDates: ["2026-12-11", "2026-12-12"], rejectedDates: [] });
+  // Two clients that refresh after a batch switch each see the new batch only.
+  expect(singleBatchDates([{ date: "2026-12-11", batch: "batch-b" }, { date: "2026-12-12", batch: "batch-b" }]))
+    .toEqual({ batch: "batch-b", acceptedDates: ["2026-12-11", "2026-12-12"], rejectedDates: [] });
+  // A slow old tab that received one date from the old batch cannot mix them.
+  const mixed = singleBatchDates([
+    { date: "2026-12-11", batch: "batch-a" },
+    { date: "2026-12-12", batch: "batch-b" },
+  ]);
+  expect(mixed.batch).toBe("batch-a");
+  expect(mixed.acceptedDates).toEqual(["2026-12-11"]);
+  expect(mixed.rejectedDates).toEqual(["2026-12-12"]);
+  // A missing header while another date has one is ambiguous and also rejected.
+  expect(singleBatchDates([{ date: "2026-12-11", batch: "batch-a" }, { date: "2026-12-12", batch: null }]).rejectedDates)
+    .toEqual(["2026-12-12"]);
 });

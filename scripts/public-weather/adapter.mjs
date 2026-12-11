@@ -29,7 +29,7 @@ try {
     { isCompletePressureLevelSample, pressureProfileAt, hasUsablePressureProfile }] = await Promise.all([
     server.ssrLoadModule("/src/lib/cloudseaSites.ts"),
     server.ssrLoadModule("/src/lib/observingSitePresentation.ts"),
-    server.ssrLoadModule("/src/lib/cloudSea.ts"),
+    server.ssrLoadModule("/src/lib/cloudsea.ts"),
     server.ssrLoadModule("/src/lib/fireglow.ts"),
     server.ssrLoadModule("/src/lib/pressure.ts"),
     server.ssrLoadModule("/src/lib/pressureLevels.ts"),
@@ -361,7 +361,8 @@ try {
       cloudSiteCount, catalogueSize: CLOUD_SEA_SITES.length, catalogueHash, contract,
       referenceByDomain: batch.referenceByDomain, surfaceEncoding: batch.surfaceEncoding,
       pressureEncoding: batch.pressureEncoding, sourceObjects: objects, limits: batch.limits,
-      traffic: batch.traffic, pressureAdjustmentCount: pressureAdjustments.length,
+      traffic: batch.traffic, backoffs: Array.isArray(batch.backoffs) ? batch.backoffs : [],
+      pressureAdjustmentCount: pressureAdjustments.length,
       pressureProviderIssueCount, waterGrids, completeness, counters };
     await writeFile(resolve(root, "pressure-quantization.json"), JSON.stringify(pressureAdjustments), { flag: "wx" });
     await writeFile(resolve(root, "receipt.json"), JSON.stringify(receipt, null, 2), { flag: "wx" });

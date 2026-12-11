@@ -69,6 +69,15 @@ function padHour(hour) {
   return String(hour).padStart(2, "0");
 }
 
+const TARGET_WINDOW_HOURS = [5, 6, 7, 8, 17, 18, 19];
+
+/** The S3 pressure object is named by its UTC valid time. */
+function pressureObjectSuffix(date, hour) {
+  const value = new Date(Date.parse(`${date}T${padHour(hour)}:00:00+08:00`));
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}T${pad(value.getUTCHours())}${pad(value.getUTCMinutes())}.om`;
+}
+
 /** Validate that the batch time axis is exactly 24 UTC+08 hours for each date. */
 export function validateBatchTimeAxis(times, dates) {
   const failures = [];
@@ -227,6 +236,7 @@ function inspectReceipt(receipt, { dates, catalogue, now, freshMs }) {
   if (receipt.source !== "open-meteo-s3" || receipt.model !== "gfs") issues.push("批次来源或模型标识不符");
   if (!sameDates(receipt.dates, dates)) issues.push("批次日期与目标日期不符");
   if (receipt.cloudSiteCount !== catalogue.length) issues.push("批次目录数量不符");
+  if (receipt.catalogueSize !== catalogue.length) issues.push("批次目录规模与当前目录不符");
   if (receipt.catalogueHash !== expectedHash) issues.push("批次目录指纹与当前目录不符");
   if (!finiteTime(receipt.runAt) || !finiteTime(receipt.fetchedAt)) issues.push("起报或采集时刻无效");
   else {
@@ -266,10 +276,35 @@ function inspectReceipt(receipt, { dates, catalogue, now, freshMs }) {
     issues.push("缺少原始对象与 ETag 证据");
   } else {
     const paths = objects.map((object) => object.path);
+    if (new Set(paths).size !== paths.length) issues.push("原始对象清单存在重复路径");
     if (!paths.some((value) => value.includes("/data_spatial/ncep_gfs025/"))) issues.push("缺少压力层原始对象");
     if (!paths.some((value) => value.includes("/data_run/ncep_gfs013/"))) issues.push("缺少地面原始对象");
     if (!paths.some((value) => value.includes("/data/ncep_gfs013/static/HSURF.om"))) issues.push("缺少地面地形对象");
     if (!paths.some((value) => value.includes("/data/ncep_gfs025/static/HSURF.om"))) issues.push("缺少压力地形对象");
+    // Every target valid hour of both days must be backed by its own pressure
+    // object, and every surface field by its own GFS013 object.
+    const missingHours = [];
+    for (const date of dates) {
+      for (const hour of TARGET_WINDOW_HOURS) {
+        const suffix = pressureObjectSuffix(date, hour);
+        if (!paths.some((value) => value.includes("/data_spatial/ncep_gfs025/") && value.endsWith("/" + suffix))) {
+          missingHours.push(`${date} ${padHour(hour)}:00`);
+        }
+      }
+    }
+    if (missingHours.length) issues.push(`缺少目标时次压力原始对象 ${missingHours.length} 个（${missingHours.slice(0, 3).join("、")}）`);
+    const readFields = Array.isArray(contract.surfaceReadFields) ? contract.surfaceReadFields : [];
+    const missingSurface = readFields.filter((field) =>
+      !paths.some((value) => value.includes("/data_run/ncep_gfs013/") && value.endsWith(`/${field}.om`)));
+    if (missingSurface.length) issues.push(`缺少地面原始对象字段 ${missingSurface.join("、")}`);
+  }
+  // New batches carry a source backoff ledger. Older qualified batches may
+  // predate it; an absent ledger is accepted, a present malformed one is not.
+  if (receipt.backoffs !== undefined && (!Array.isArray(receipt.backoffs) ||
+      receipt.backoffs.some((entry) => !entry || typeof entry.source !== "string" || !entry.source ||
+        !finiteTime(entry.at) || !Number.isFinite(entry.waitSeconds) || entry.waitSeconds < 0 ||
+        (entry.status !== null && !Number.isInteger(entry.status))))) {
+    issues.push("退避账本格式无效");
   }
 
   for (const date of dates) {
@@ -279,11 +314,29 @@ function inspectReceipt(receipt, { dates, catalogue, now, freshMs }) {
     if (counters.cloudSurfaceCoverage?.availableSites !== catalogue.length) issues.push(`${date} 地面完整地点不足`);
     if (counters.cloudPressureCoverage?.receivedSites !== catalogue.length) issues.push(`${date} 压力收到地点不足`);
     if (counters.cloudPressureCoverage?.availableSites !== catalogue.length) issues.push(`${date} 原规则压力完整地点不足`);
+    if (counters.cloudPressureCoverage?.receiptCountsVerified !== true) issues.push(`${date} 压力计数未经回执核验`);
+    if (counters.cloudPressureFull17?.completeSites !== catalogue.length) issues.push(`${date} 17 层完整计数未达全目录`);
     if (!completeness || completeness.surfaceCompleteSites !== catalogue.length ||
         completeness.usableCompleteSites !== catalogue.length ||
         completeness.full17CompleteSites !== catalogue.length ||
         completeness.bothCompleteSites !== catalogue.length) {
       issues.push(`${date} 完整性计数未达全目录`);
+    }
+    const perSite = receipt.completeness?.byDate?.[date]?.perSite;
+    if (!perSite || typeof perSite !== "object") {
+      issues.push(`${date} 缺少逐地点完整性明细`);
+    } else {
+      const incompleteSites = catalogue.filter(({ id }) => {
+        const row = perSite[id];
+        return !row || row.surface?.morning !== true || row.surface?.evening !== true ||
+          row.pressure?.morning?.usableHours !== row.pressure?.morning?.expectedHours ||
+          row.pressure?.evening?.usableHours !== row.pressure?.evening?.expectedHours ||
+          row.pressure?.morning?.full17Hours !== row.pressure?.morning?.expectedHours ||
+          row.pressure?.evening?.full17Hours !== row.pressure?.evening?.expectedHours;
+      }).map(({ id }) => id);
+      if (incompleteSites.length) {
+        issues.push(`${date} 逐地点完整性明细不足 ${incompleteSites.length} 个地点（${incompleteSites.slice(0, 3).join("、")}）`);
+      }
     }
     if (!Array.isArray(counters.cloudSea) || counters.cloudSea.length !== 2 ||
         !counters.cloudSea.every((value) => Number.isInteger(value) && value >= 0 && value <= catalogue.length)) {
