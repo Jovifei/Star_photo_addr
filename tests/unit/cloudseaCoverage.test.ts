@@ -4,6 +4,7 @@ import {
   CLOUD_SEA_EMPTY_WINDOW,
   buildCloudSeaSnapshot,
   hasCompleteCloudSeaCoverage,
+  qualifyCloudSeaSnapshot,
   withholdExpiredCloudSeaScores,
   type CloudSeaSnapshot,
 } from "@/lib/cloudsea";
@@ -246,5 +247,44 @@ describe("CloudSea six-hour score retirement", () => {
     const expired = withholdExpiredCloudSeaScores(agedSnapshot(null), { now });
     expect(expired.scoresExpired).toBe(true);
     expect(expired.sites.alpha!.morning.score).toBeNull();
+  });
+
+  it("keeps the old-coordinate reason for a relocated summit instead of claiming six-hour age", () => {
+    const base = agedSnapshot(new Date(now - 60_000).toISOString());
+    const relocated: CloudSeaSnapshot = {
+      ...base,
+      scoreVersion: "cloudsea-native-conservative-v3",
+      provenance: { version: 1, sourcesBySite: { "cs-taizijian": base.provenance!.sourcesBySite.alpha! } },
+      sites: { "cs-taizijian": base.sites.alpha! },
+    };
+    const qualified = qualifyCloudSeaSnapshot(relocated);
+    expect(qualified.sites["cs-taizijian"]!.morning.summary).toContain("旧快照使用旧坐标");
+    expect(qualified.provenance!.sourcesBySite["cs-taizijian"]).toEqual([]);
+
+    const retired = withholdExpiredCloudSeaScores(qualified, { now });
+    expect(retired.sites["cs-taizijian"]!.morning.summary).toBe("旧快照使用旧坐标，当前机位天气与评分待刷新。");
+    expect(retired.sites["cs-taizijian"]!.evening.summary).toBe("旧快照使用旧坐标，当前机位天气与评分待刷新。");
+    expect(retired.sites["cs-taizijian"]!.morning.score).toBeNull();
+    expect(retired.sites["cs-taizijian"]!.morning.lowCloud).toBeNull();
+    expect(retired.scoresExpired).toBeUndefined();
+    expect(retired.refreshError).not.toContain("6 小时");
+  });
+
+  it("still retires a normal site with old sources while a relocated summit keeps its reason", () => {
+    const base = agedSnapshot(new Date(now - CLOUD_SEA_SNAPSHOT_RETENTION_MS - 1).toISOString());
+    const mixed: CloudSeaSnapshot = {
+      ...base,
+      scoreVersion: "cloudsea-native-conservative-v3",
+      provenance: { version: 1, sourcesBySite: {
+        ...base.provenance!.sourcesBySite,
+        "cs-taizijian": base.provenance!.sourcesBySite.alpha!,
+      } },
+      sites: { ...base.sites, "cs-taizijian": base.sites.alpha! },
+    };
+    const retired = withholdExpiredCloudSeaScores(qualifyCloudSeaSnapshot(mixed), { now });
+    expect(retired.sites.alpha!.morning.summary).toBe("评分基于超过 6 小时前的原始采集，已退出显示；气象事实仅作历史参考。");
+    expect(retired.sites.alpha!.morning.score).toBeNull();
+    expect(retired.sites["cs-taizijian"]!.morning.summary).toBe("旧快照使用旧坐标，当前机位天气与评分待刷新。");
+    expect(retired.scoresExpired).toBe(true);
   });
 });
