@@ -603,3 +603,30 @@
 @media (prefers-reduced-motion: reduce) {
   .mobile-filter-sheet { transition: none; }
 }
+
+/* STAR-20261213-01 · 移动端空状态恢复入口 */
+.mobile-sheet-empty {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin: 2px 0 6px;
+}
+
+.mobile-sheet-empty p {
+  margin: 0;
+}
+
+.mobile-sheet-ranking .mobile-sheet-empty button {
+  width: auto;
+  min-height: 44px;
+  padding: 0 14px;
+  background: rgba(121, 207, 226, 0.12);
+  border-color: rgba(121, 207, 226, 0.42);
+  color: #d9f3f8;
+}
+
+@media (max-width: 1199px) {
+  .mobile-data-sheet-status {
+    overflow-wrap: anywhere;
+  }
+}

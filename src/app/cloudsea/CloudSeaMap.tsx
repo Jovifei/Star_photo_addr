@@ -109,7 +109,12 @@ export default function CloudSeaMap({
                   className="topic-site-marker"
                   radius={isSelected ? 10 : isUnknown ? 6 : 7}
                   pathOptions={{
-                    color: isSelected ? "#ffffff" : color,
+                    // 点位在深色底图上用浅色描边勾出轮廓；选中时加粗为纯白。
+                    color: isSelected
+                      ? "#ffffff"
+                      : isUnknown
+                        ? "rgba(234, 244, 247, 0.38)"
+                        : "rgba(234, 244, 247, 0.72)",
                     weight: isSelected ? 3 : 1.5,
                     fillColor: color,
                     fillOpacity: isUnknown ? 0.38 : 0.88,

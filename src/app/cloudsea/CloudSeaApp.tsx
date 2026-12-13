@@ -59,6 +59,16 @@ const LEVEL_COLORS: Record<CloudSeaConditionLevel, string> = {
   p90: "#1956b3",
   p100: "#4b2ca5",
 };
+// 分值是正文级文字，不能直接复用地图填色（深蓝/深紫在暗底上不足 AA）。
+// 同色相提亮，保证 18px 分值在面板底色上 ≥ 4.5:1；地图点位仍用 LEVEL_COLORS。
+const LEVEL_TEXT_COLORS: Record<CloudSeaConditionLevel, string> = {
+  p20: "#9db0ba",
+  p40: "#63d6d6",
+  p60: "#6cbcf4",
+  p80: "#8fb6ff",
+  p90: "#b4c4ff",
+  p100: "#d3b8ff",
+};
 const UNKNOWN_MARKER_COLOR = "#6f7880";
 
 const LEVEL_LABELS: Array<{ level: CloudSeaConditionLevel; range: string }> = [
@@ -962,6 +972,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 className="cloudsea-beta-banner cloudsea-evidence-status"
                 data-testid="cloudsea-evidence-status"
                 role="status"
+                title={visibleDataNotice}
               >
                 数据状态 · {visibleDataNotice}
               </div>
@@ -970,6 +981,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             <div className="cloudsea-site-list">
               {loading && rankedSites.length === 0 ? (
                 <div
+                  role="status"
+                  aria-live="polite"
                   style={{
                     padding: "48px 16px",
                     textAlign: "center",
@@ -989,10 +1002,10 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                       fontWeight: 600,
                     }}
                   >
-                    正在分析 surface 水汽、低云与压力层垂直剖面...
+                    正在读取云海条件…
                   </p>
                   <span style={{ fontSize: "12px", opacity: 0.8 }}>
-                    基于真实 Open-Meteo surface weather 与 pressure-level 模式数据计算条件指数
+                    基于真实 Open-Meteo surface weather 与 pressure-level 模式数据计算
                   </span>
                 </div>
               ) : !loading && rankedSites.length === 0 ? (
@@ -1026,18 +1039,18 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                       className="cloudsea-card"
                       onClick={() => handleSelectSite(site.id)}
                     >
-                      <div className="cloudsea-card-header">
-                        <div className="cloudsea-card-title">
+                      <span className="cloudsea-card-header">
+                        <span className="cloudsea-card-title">
                           <span className="cloudsea-card-name">{site.name}</span>
                           <span className="cloudsea-card-sub">
                             {site.province} · 海拔 {site.altitude}m · {site.viewpoint}
                           </span>
-                        </div>
-                        <div className="cloudsea-card-score">
+                        </span>
+                        <span className="cloudsea-card-score">
                           <span className="cloudsea-score-badge" data-level="unknown">—</span>
                           <small className="cloudsea-score-state">数据缺失</small>
-                        </div>
-                      </div>
+                        </span>
+                      </span>
                     </button>
                   ))}
                 </>
@@ -1059,7 +1072,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                   const isUnknown = level === "unknown";
                   const scoreColor = isUnknown
                     ? UNKNOWN_MARKER_COLOR
-                    : LEVEL_COLORS[level];
+                    : LEVEL_TEXT_COLORS[level];
                   const badgeTone = positionBadgeTone(
                     windowScore.cloudPosition,
                   );
@@ -1071,15 +1084,15 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                       className={`cloudsea-card${isSelected ? " selected" : ""}`}
                       onClick={() => handleSelectSite(site.id)}
                     >
-                      <div className="cloudsea-card-header">
-                        <div className="cloudsea-card-title">
+                      <span className="cloudsea-card-header">
+                        <span className="cloudsea-card-title">
                           <span className="cloudsea-card-name">{site.name}</span>
                           <span className="cloudsea-card-sub">
                             {site.province} · 海拔 {site.altitude}m ·{" "}
                             {site.viewpoint}
                           </span>
-                        </div>
-                        <div className="cloudsea-card-score">
+                        </span>
+                        <span className="cloudsea-card-score">
                           <span
                             className="cloudsea-score-badge"
                             data-level={level}
@@ -1096,8 +1109,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                           >
                             {windowScore.positionLabel}
                           </span>
-                        </div>
-                      </div>
+                        </span>
+                      </span>
 
                       <CloudSeaWindowEvidence window={windowScore} />
 
@@ -1126,15 +1139,21 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                     <span
                       key={item.level}
                       className="cloudsea-legend-chip"
-                      style={{ backgroundColor: LEVEL_COLORS[item.level] }}
                     >
+                      <span
+                        className="cloudsea-legend-dot"
+                        style={{ backgroundColor: LEVEL_COLORS[item.level] }}
+                        aria-hidden="true"
+                      />
                       {item.range}
                     </span>
                   ))}
-                  <span
-                    className="cloudsea-legend-chip cloudsea-legend-unknown"
-                    style={{ backgroundColor: UNKNOWN_MARKER_COLOR }}
-                  >
+                  <span className="cloudsea-legend-chip cloudsea-legend-unknown">
+                    <span
+                      className="cloudsea-legend-dot"
+                      style={{ backgroundColor: UNKNOWN_MARKER_COLOR }}
+                      aria-hidden="true"
+                    />
                     数据不足
                   </span>
                 </div>
@@ -1183,7 +1202,21 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               {(level === "full" ? filteredRankedSites : filteredRankedSites.slice(0, 5)).map(({ site, window, dateKey }) => <button key={site.id} type="button" onClick={() => handleSelectSite(site.id)}>
                 <span>{site.name}</span><strong>{range === 3 ? `${dateLabel(dateKey)} · ` : ""}{window.conditionLabel ?? "数据不足"}</strong>
               </button>)}
-              {!filteredRankedSites.length ? <p>{mobileRankingEmptyMessage}</p> : null}
+              {!filteredRankedSites.length ? (
+                <div className="mobile-sheet-empty">
+                  <p>{mobileRankingEmptyMessage}</p>
+                  {!loading && (!hasActiveSnapshot || !hasPublishedScore) ? (
+                    <button
+                      type="button"
+                      className="cloudsea-refresh"
+                      onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
+                      disabled={manualPublicWeather ? manualProgress !== null : cooling}
+                    >
+                      <RefreshCw size={14} /> 重新获取数据
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div> : null}
           </>}</MobileDataSheet>
 

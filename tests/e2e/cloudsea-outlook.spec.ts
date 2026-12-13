@@ -80,7 +80,8 @@ test("云海首屏先读当前日，然后按顺序逐日呈现冷读结果", as
   if (info.project.name === "mobile") {
     const overview = await outlook.boundingBox();
     const map = await page.locator(".cloudsea-map-pane").boundingBox();
-    expect(overview!.y).toBeLessThan(map!.y);
+    // STAR-20261213-01：首屏优先展示地图与推荐，明后日总览移到主工作区之后。
+    expect(map!.y).toBeLessThan(overview!.y);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width);
   }
   await outlook.getByRole("button", { name: "明日 " + first.name + "证据" }).click();
