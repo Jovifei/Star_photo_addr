@@ -252,7 +252,7 @@ export default function CloudSeaSiteDetail({
             <div className="cs-mini-metric">
               <div className="cs-mini-metric-head">
                 <span className="cs-mini-label">
-                  <Droplets size={11} /> 有效时次平均湿度
+                  <Droplets size={11} /> 湿度
                 </span>
                 <span className="cs-mini-val">
                   {win.humidity != null ? `${win.humidity}%` : "—"}
@@ -269,7 +269,7 @@ export default function CloudSeaSiteDetail({
             <div className="cs-mini-metric">
               <div className="cs-mini-metric-head">
                 <span className="cs-mini-label">
-                  <Mountain size={11} /> 模式层位落差
+                  <Mountain size={11} /> 落差
                 </span>
                 <span className="cs-mini-val">
                   {diff != null ? `${diff > 0 ? "+" : ""}${diff}m` : "—"}
@@ -286,7 +286,7 @@ export default function CloudSeaSiteDetail({
             <div className="cs-mini-metric">
               <div className="cs-mini-metric-head">
                 <span className="cs-mini-label">
-                  <Wind size={11} /> 风力稳定度
+                  <Wind size={11} /> 风力
                 </span>
                 <span className="cs-mini-val">
                   {win.windSpeed != null ? `${win.windSpeed}m/s` : "—"}

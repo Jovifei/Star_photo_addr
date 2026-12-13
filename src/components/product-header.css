@@ -139,6 +139,30 @@
   .app-shell > .product-topic-toolbar :is(.fireglow-refresh, .cloudsea-refresh) { min-height: 44px; }
 }
 
+/* STAR-20261214-01 · 版本徽标字号可读、命中区域扩大（不改变 65px 头部几何）。 */
+@media (min-width: 1200px) {
+  .product-header .app-header-eyebrow { font-size: 11px; }
+
+  .product-header .app-header-version-badge {
+    position: relative;
+    flex: 0 0 auto;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .product-header .app-header-version-badge::before {
+    content: "";
+    position: absolute;
+    inset: -14px 0;
+    border-radius: 999px;
+  }
+}
+
+/* STAR-20261214-01 · 手机日期副文本从 10px 提到 11px。 */
+@media (max-width: 1199px) {
+  .app-shell > .product-topic-toolbar .segmented[data-mode="range"] button small { font-size: 11px; }
+}
+
 .topic-short-workspace { display: contents; }
 
 @media (min-width: 1200px) and (max-height: 520px) {

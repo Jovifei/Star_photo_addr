@@ -2225,3 +2225,171 @@
     text-align: start;
   }
 }
+
+/* ============================================================
+   STAR-20261214-01 · 第二轮展示层精修（苹果风格找差）
+   仅视觉、排版与展示文案；不改评分、取数、资格、批次与 API。
+   ============================================================ */
+
+/* B02 短横屏与竖屏一致：地图/数据面板先于明后日总览，避免首屏只剩列表。 */
+@media (max-width: 1199px) {
+  .topic-short-workspace > .cloudsea-body { order: 1; }
+  .topic-short-workspace > .cloudsea-beta-banner.forecast-method-note { order: 2; }
+  .topic-short-workspace > .cloudsea-outlook-strip { order: 3; }
+  .cloudsea-root > .snapshot-source-note { order: 4; }
+}
+
+/* B01 地图弹窗在深色材质上使用正文色，避免深字压深底。 */
+.cloudsea-root .cloudsea-popup .leaflet-popup-close-button {
+  color: #9ab7c6;
+  font-size: 18px;
+}
+
+.cloudsea-root .cloudsea-popup .leaflet-popup-close-button:hover {
+  color: #eaf4f7;
+}
+
+.cloudsea-root .cloudsea-popup .leaflet-popup-content {
+  margin: 12px 14px;
+}
+
+/* B03 Leaflet 缩放控件命中区域 44/48px；用更高特异性压过 leaflet.css。 */
+.cloudsea-root .leaflet-touch .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  line-height: 44px;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-root .cloudsea-map-pane .leaflet-touch .leaflet-bar a {
+    width: 48px;
+    height: 48px;
+    line-height: 48px;
+  }
+}
+
+.cloudsea-root .leaflet-container .leaflet-control-attribution,
+.cloudsea-root .leaflet-container .leaflet-control-attribution a {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* B04 数据状态压缩为两行：把截断放在无内边距的内层，避免外层 padding
+   里露出第三行残缺字形。完整文本保留在 DOM 与 title。 */
+.cloudsea-evidence-status {
+  display: block;
+}
+
+.cloudsea-evidence-status-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-root .mobile-data-sheet-status {
+    display: block;
+  }
+
+  .cloudsea-root .mobile-data-sheet-status-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* B05 详情坐标行：标签与值不拆行；窄屏把窗口日期单独放一行。 */
+.cs-detail-coords {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  line-height: 1.5;
+}
+
+.cs-detail-coords > span {
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .cs-date-chip {
+    flex-basis: 100%;
+  }
+}
+
+/* B06 正文级信息不小于 11px，行高收紧为 1.4–1.6，形成稳定层级。 */
+.cs-detail-summary {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b3ccd6;
+}
+
+.cs-tile-sub,
+.cs-compass-dir,
+.cs-blueprint-summary-hint,
+.cs-diag-tag,
+.cs-gear-tip,
+.cs-summary-hint,
+.cs-hero-kicker {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.cs-mini-metric-head,
+.cs-pressure-evidence-label,
+.cs-pressure-evidence small,
+.cs-gap-meta,
+.cs-cloud-stats-inline,
+.cs-cloud-base-label,
+.cs-date-chip {
+  line-height: 1.4;
+}
+
+.cs-mini-label {
+  white-space: nowrap;
+}
+
+/* B06 低频提示文字对比度补齐：原 #637f8e 在面板上约 4.33:1。 */
+.cs-gear-tip {
+  color: #8aa5b2;
+}
+
+.cs-tile-sub {
+  color: #8199a6;
+}
+
+/* B12 推荐门槛辅助文字提升一级并提高对比。 */
+.cloudsea-root .score-threshold-control small {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--cs-muted);
+}
+
+/* B13 落差虚线使用合法声明（原 background: dashed 非法，实际不显示）。 */
+.cs-diag-gap-line {
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(72, 181, 181, 0.4) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+/* B09 尊重减弱动态偏好：移除位移/缩放/滑入，保留必要的旋转进度指示。 */
+@media (prefers-reduced-motion: reduce) {
+  .cloudsea-site-detail {
+    animation: none;
+  }
+
+  .cloudsea-card,
+  .cs-detail-close-btn,
+  .cs-mini-bar {
+    transition: none;
+  }
+
+  .cloudsea-card:hover,
+  .cs-detail-close-btn:hover {
+    transform: none;
+  }
+}

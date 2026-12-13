@@ -172,6 +172,18 @@ function coverageNotices(snapshot: CloudSeaSnapshot): string[] {
   return notices;
 }
 
+// Upstream/API diagnostics are not user language. Translate the known raw
+// tokens at the display boundary; unknown messages stay untouched so genuine
+// diagnostics are never silently rewritten.
+const SNAPSHOT_ERROR_LABELS: Record<string, string> = {
+  "cache-only-miss": "本地暂无该日期的可用缓存",
+  "surface provider unavailable": "地面天气来源暂不可用",
+};
+
+function displaySnapshotError(message: string): string {
+  return SNAPSHOT_ERROR_LABELS[message.trim()] ?? message;
+}
+
 export default function CloudSeaApp({ initialSearch, initialDate }: { initialSearch: string; initialDate: string }) {
   const [basemapReady, setBasemapReady] = useState(false);
   const [baseDate, setBaseDate] = useState(initialDate);
@@ -431,14 +443,14 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         for (const result of results) {
           if (!result.snapshot) {
             notices.push(
-              `${dateLabel(result.date)}：${result.error ?? "真实气象数据不可用"}`,
+              `${dateLabel(result.date)}：${displaySnapshotError(result.error ?? "真实气象数据不可用")}`,
             );
             continue;
           }
           const { snapshot, error } = result;
           const diagnostics = [error, snapshot.refreshError]
             .flatMap(message => message?.split("；") ?? [])
-            .map(message => message.trim())
+            .map(message => displaySnapshotError(message.trim()))
             .flatMap(message => {
               const coverage = embeddedCoverage.exec(message);
               if (coverage?.[1]) return ["本次请求覆盖不完整，正在使用较早的成功快照"];
@@ -461,7 +473,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         const message =
           error instanceof Error ? error.message : "云海快照不可用";
         setLoadFailed(true);
-        setDataNotice(message);
+        setDataNotice(displaySnapshotError(message));
         console.error("Failed to load cloudsea snapshot", error);
       } finally {
         if (
@@ -957,16 +969,20 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               </h2>
               <span>
                 {range === 3 ? "三日最优" : dateLabel(primaryDate)} ·{" "}
-                ≥{scoreThreshold}分 {filteredRankedSites.length} 处名山
+                {!hasActiveSnapshot
+                  ? loading ? "正在读取…" : "数据不可用"
+                  : `≥${scoreThreshold}分 ${filteredRankedSites.length} 座名山`}
               </span>
             </div>
-            <ScoreThresholdControl
-              value={scoreThreshold}
-              count={filteredRankedSites.length}
-              label="云海推荐门槛"
-              testId="cloudsea-score-threshold"
-              onChange={setScoreThreshold}
-            />
+            {hasActiveSnapshot ? (
+              <ScoreThresholdControl
+                value={scoreThreshold}
+                count={filteredRankedSites.length}
+                label="云海推荐门槛"
+                testId="cloudsea-score-threshold"
+                onChange={setScoreThreshold}
+              />
+            ) : null}
             {visibleDataNotice ? (
               <div
                 className="cloudsea-beta-banner cloudsea-evidence-status"
@@ -974,7 +990,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                 role="status"
                 title={visibleDataNotice}
               >
-                数据状态 · {visibleDataNotice}
+                <span className="cloudsea-evidence-status-text">数据状态 · {visibleDataNotice}</span>
               </div>
             ) : null}
 
@@ -1195,10 +1211,12 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               <p>条件指数为窗口平均，不是发生概率；最佳时次分单列。云底、云顶和逆温由 {model.toUpperCase()} 压力层模式推导，不是现场实测。地图色面是目录点位指数插值，缺失数据不推断分数。</p>
               <p>{LEVEL_LABELS.map((entry) => entry.range).join(" · ")} · 数据不足</p>
             </details> : null}
-            {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="云海山峰排行">
+            {!pickedPoint ? <div className="mobile-sheet-ranking" role="region" aria-label="云海山峰排行">
               <h3>{phase === "morning" ? "晨间" : "傍晚"}云海 · {range === 3 ? `三日最优 ${dateLabel(primaryDate)}—${dateLabel(activeDates[2])}` : dateLabel(primaryDate)}</h3>
-              <ScoreThresholdControl value={scoreThreshold} count={filteredRankedSites.length}
-                label="云海推荐门槛" testId="cloudsea-score-threshold" onChange={setScoreThreshold} />
+              {hasActiveSnapshot ? (
+                <ScoreThresholdControl value={scoreThreshold} count={filteredRankedSites.length}
+                  label="云海推荐门槛" testId="cloudsea-score-threshold" onChange={setScoreThreshold} />
+              ) : null}
               {(level === "full" ? filteredRankedSites : filteredRankedSites.slice(0, 5)).map(({ site, window, dateKey }) => <button key={site.id} type="button" onClick={() => handleSelectSite(site.id)}>
                 <span>{site.name}</span><strong>{range === 3 ? `${dateLabel(dateKey)} · ` : ""}{window.conditionLabel ?? "数据不足"}</strong>
               </button>)}
