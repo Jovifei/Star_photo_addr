@@ -177,6 +177,8 @@ test("without a qualified batch the place and manual retry entry remain", async 
   await page.goto("/cloudsea");
   await expect(page.getByRole("button", { name: "重新获取数据" })).toBeVisible();
   await expect(page.locator(".cloudsea-site-list")).toContainText("真实云海气象数据暂不可用，请点击重试");
+  // STAR-20261217-01：空地图不再沉默，明确告知所选日期没有评分。
+  await expect(page.locator(".cloudsea-map-empty")).toContainText("所选日期暂无云海评分");
   // Catalogue places stay reachable even though every score is missing.
   const card = page.locator(".cloudsea-card").filter({ hasText: site.name });
   await expect(card).toBeVisible();

@@ -322,7 +322,7 @@ export default function CloudSeaSiteDetail({
 
         <p className="cs-detail-summary">{win.summary}</p>
         <p className="cs-beta-note">
-          Beta · surface 湿度/风来自 Open-Meteo；云底、云顶、山顶关系与逆温为压力层数值模式推导，不是探空/现场云底仪实测；条件指数仍未做长期实拍事件概率校准。
+          Beta · 地面湿度与风来自 Open-Meteo；云底、云顶、山顶关系与逆温为压力层数值模式推导，不是探空/现场云底仪实测；条件指数仍未做长期实拍事件概率校准。
         </p>
 
         <section className="cs-detail-card cs-elevation-card">

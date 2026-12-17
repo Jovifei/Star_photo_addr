@@ -94,14 +94,31 @@ function dateLabel(date: string): string {
   return `${month}月${day}日 周${weekday}`;
 }
 
+function compactDate(date: string): string {
+  return date.slice(5).split("-").map(Number).join(".");
+}
+
+// The date chips say 今日/明日/后日; the ranking title spells the same relative
+// day out so the two never read as different dates.
+function relativeRangeLabel(range: RangeMode, primaryDate: string, activeDates: string[]): string {
+  if (range === 3) {
+    return `三日最优 ${compactDate(primaryDate)}–${compactDate(activeDates[activeDates.length - 1] ?? primaryDate)}`;
+  }
+  return `${["今日", "明日", "后日"][range]} · ${dateLabel(primaryDate)}`;
+}
+
 function rangeOptionLabel(option: (typeof RANGE_OPTIONS)[number], baseDate: string): ReactNode {
   const selectedDate = shiftDate(baseDate, option.value === 3 ? 0 : option.value);
-  const compactDate = (date: string) => date.slice(5).split("-").map(Number).join(".");
   const dateText = option.value === 3
     ? `${compactDate(baseDate)}–${compactDate(shiftDate(baseDate, 2))}`
     : compactDate(selectedDate);
   return <><span>{option.label}</span><small title={formatCompactCalendarDate(selectedDate)}>{dateText}</small></>;
 }
+
+// Every snapshot response is bounded so a stalled upstream or proxy can never
+// leave the ranking skeleton spinning forever.
+const SNAPSHOT_REQUEST_TIMEOUT_MS = 20_000;
+const SNAPSHOT_SLOW_NOTICE_MS = 8_000;
 
 const RANGE_OPTIONS: Array<{ value: RangeMode; label: string; hint: string }> = [
   { value: 0, label: "今日", hint: "今晨 / 今晚云海" },
@@ -133,13 +150,24 @@ function snapshotIsOld(snapshot: CloudSeaSnapshot) {
 
 async function requestOutlookDate(date: string, model: CloudSeaSnapshot["model"], cacheOnly: boolean, signal: AbortSignal) {
   const suffix = cacheOnly ? "cache_only=1&allow_partial=1" : "refresh=0";
-  const response = await fetch("/api/cloudsea/snapshot?date=" + date + "&model=" + model + "&" + suffix, {
-    cache: "no-store",
-    signal,
-  });
-  const data = response.ok ? await response.json() as CloudSeaSnapshot : null;
-  const snapshot = data?.sites && data.date === date && data.model === model ? qualifyCloudSeaSnapshot(data) : null;
-  return { response, snapshot };
+  // Background day reads share the same bound as the primary read: a stalled
+  // request must settle as "no data", never leave the outlook on 读取中.
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  signal.addEventListener("abort", forwardAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), SNAPSHOT_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch("/api/cloudsea/snapshot?date=" + date + "&model=" + model + "&" + suffix, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    const data = response.ok ? await response.json() as CloudSeaSnapshot : null;
+    const snapshot = data?.sites && data.date === date && data.model === model ? qualifyCloudSeaSnapshot(data) : null;
+    return { response, snapshot };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", forwardAbort);
+  }
 }
 
 // Older snapshots embed coverage totals in refreshError. Replace only those
@@ -176,7 +204,7 @@ function coverageNotices(snapshot: CloudSeaSnapshot): string[] {
 // tokens at the display boundary; unknown messages stay untouched so genuine
 // diagnostics are never silently rewritten.
 const SNAPSHOT_ERROR_LABELS: Record<string, string> = {
-  "cache-only-miss": "本地暂无该日期的可用缓存",
+  "cache-only-miss": "所选日期暂无已发布数据，可能尚未更新或已过期",
   "surface provider unavailable": "地面天气来源暂不可用",
 };
 
@@ -267,6 +295,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   }, [rawSnapshots, expiryRevision, model]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadProgress, setLoadProgress] = useState<{ done: number; total: number } | null>(null);
+  const [slowLoading, setSlowLoading] = useState(false);
   const [manualProgress, setManualProgress] = useState<{ doneHours: number; totalHours: number } | null>(null);
   const [manualNotice, setManualNotice] = useState("");
   const [dataNotice, setDataNotice] = useState("");
@@ -291,6 +321,11 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
 
   useEffect(() => { currentModel.current = model; }, [model]);
   useEffect(() => () => manualControllerRef.current?.abort(), []);
+  useEffect(() => {
+    if (!loading) return;
+    const timer = window.setTimeout(() => setSlowLoading(true), SNAPSHOT_SLOW_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
 
   useEffect(() => {
     const updateDate = () => setBaseDate(localDateKey(new Date(), "Asia/Shanghai"));
@@ -321,6 +356,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         snapshotControllerRef.current = null;
         setRefreshing(false);
         setLoading(false);
+        setLoadProgress(null);
         setDataNotice(cooldownLabel.current + "，保留现有结果。");
         setPrimarySettled(primaryKey);
         return;
@@ -332,6 +368,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       setDataNotice("");
       setLoadFailed(false);
       setLoading(true);
+      setSlowLoading(false);
+      setLoadProgress({ done: 0, total: activeDates.length });
       try {
         const results: SnapshotLoadResult[] = [];
         let providerCooldown = false;
@@ -345,11 +383,21 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           let lastBatch: string | null = null;
           for (let attempt = 0; attempt < 2; attempt += 1) {
             if (controller.signal.aborted) return;
+            // Bound every attempt: a stalled provider, preview proxy or LAN
+            // connection must end in an explicit error, never a stuck skeleton.
+            const attemptController = new AbortController();
+            let timedOut = false;
+            const forwardAbort = () => attemptController.abort();
+            controller.signal.addEventListener("abort", forwardAbort, { once: true });
+            const timeoutTimer = window.setTimeout(() => {
+              timedOut = true;
+              attemptController.abort();
+            }, SNAPSHOT_REQUEST_TIMEOUT_MS);
             try {
               const url = `/api/cloudsea/snapshot?date=${date}&model=${model}&refresh=${forceRefresh ? "1" : "0"}`;
               const response = await fetch(url, {
                 cache: "no-store",
-                signal: controller.signal,
+                signal: attemptController.signal,
               });
               providerCooldown = recordCooldown(response);
               const responseBatch = response.ok ? response.headers.get("X-Star-Weather-Batch") : null;
@@ -388,15 +436,20 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               }
             } catch (error) {
               if (controller.signal.aborted) return;
-              lastError =
-                error instanceof Error ? error.message : "云海快照请求失败";
+              lastError = timedOut
+                ? `读取超时（超过 ${Math.round(SNAPSHOT_REQUEST_TIMEOUT_MS / 1_000)} 秒），请检查网络后重试`
+                : error instanceof Error ? error.message : "云海快照请求失败";
+            } finally {
+              window.clearTimeout(timeoutTimer);
+              controller.signal.removeEventListener("abort", forwardAbort);
             }
-            if (providerCooldown) break;
+            if (providerCooldown || timedOut) break;
             if (attempt === 0) {
               await new Promise((resolve) => setTimeout(resolve, 600));
             }
           }
           results.push({ date, snapshot, error: lastError, batch: lastBatch });
+          setLoadProgress({ done: results.length, total: activeDates.length });
           if (providerCooldown) {
             for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期", batch: null });
             break;
@@ -483,6 +536,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           snapshotControllerRef.current = null;
           setLoading(false);
           setRefreshing(false);
+          setLoadProgress(null);
           setPrimarySettled(primaryKey);
         }
       }
@@ -670,7 +724,11 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   });
   const visibleDataNotice = [dataNotice, ...sourceNotices].filter(Boolean).join("；");
   const previewStatus = !hasActiveSnapshot
-    ? "数据读取异常 · 展开查看"
+    ? loading
+      ? "正在读取数据 · 展开查看"
+      : manualPublicWeather
+        ? "数据待更新 · 展开查看"
+        : "数据读取异常 · 展开查看"
     : loadFailed
       ? "数据刷新失败 · 展开查看"
     : mainSourceUnknown
@@ -934,9 +992,9 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       <div className="topic-short-workspace">
         <div className="cloudsea-outlook-strip">{outlook}</div>
         <details className="cloudsea-beta-banner forecast-method-note">
-          <summary>{model.toUpperCase()} 模型 · 条件指数，非实测概率</summary>
+          <summary>模型推算 · 条件指数，非实测概率</summary>
           <p>
-          Beta · 条件指数综合 Open-Meteo {model.toUpperCase()} surface 天气与压力层数值模式剖面；云底/云顶、山顶相对层位和逆温均为模式推导，不是探空或现场仪器实测，也不是实拍样本校准的事件概率。
+          Beta · 条件指数综合 Open-Meteo {model.toUpperCase()} 地面天气与压力层数值模式剖面；云底/云顶、山顶相对层位和逆温均为模式推导，不是探空或现场仪器实测，也不是实拍样本校准的事件概率。
           </p>
         </details>
         <main
@@ -957,6 +1015,16 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               onPick={(point) => { setSelectedSiteId(null); setPickedPoint(point); }}
             />
             <BasemapPreview {...initialMapView} ready={basemapReady} />
+            {!hasActiveSnapshot && !loading ? (
+              <div className="cloudsea-map-empty" role="status">
+                <strong>所选日期暂无云海评分</strong>
+                <span>
+                  {manualPublicWeather
+                    ? "数据可能尚未更新或已过期；请切换到「明日」或点「更新数据」获取最新批次。"
+                    : "请重试，或稍后再查看。"}
+                </span>
+              </div>
+            ) : null}
 
           </div>
 
@@ -968,10 +1036,12 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                   : "傍晚云海推荐榜"}
               </h2>
               <span>
-                {range === 3 ? "三日最优" : dateLabel(primaryDate)} ·{" "}
+                {relativeRangeLabel(range, primaryDate, activeDates)} ·{" "}
                 {!hasActiveSnapshot
-                  ? loading ? "正在读取…" : "数据不可用"
-                  : `≥${scoreThreshold}分 ${filteredRankedSites.length} 座名山`}
+                  ? loading ? "正在读取…" : manualPublicWeather ? "数据待更新" : "数据不可用"
+                  : !hasPublishedScore
+                    ? mainConclusionStale ? "数据已过期 · 待刷新" : "当前时段无可用评分"
+                    : `≥${scoreThreshold}分 ${filteredRankedSites.length} 座名山`}
               </span>
             </div>
             {hasActiveSnapshot ? (
@@ -1021,8 +1091,28 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                     正在读取云海条件…
                   </p>
                   <span style={{ fontSize: "12px", opacity: 0.8 }}>
-                    基于真实 Open-Meteo surface weather 与 pressure-level 模式数据计算
+                    基于真实地面天气与 pressure-level 模式数据计算
                   </span>
+                  {loadProgress && loadProgress.total > 1 ? (
+                    <span className="cloudsea-load-progress">
+                      正在读取第 {Math.min(loadProgress.done + 1, loadProgress.total)}/{loadProgress.total} 个日期…
+                    </span>
+                  ) : null}
+                  {slowLoading && loading ? (
+                    <span className="cloudsea-slow-load" role="status">
+                      <span>
+                        读取时间较长，请检查网络；也可以先重试，不会丢失已读取的日期。
+                      </span>
+                      <button
+                        type="button"
+                        className="cloudsea-refresh"
+                        onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
+                        disabled={manualPublicWeather ? manualProgress !== null : cooling}
+                      >
+                        <RefreshCw size={14} /> 重试读取
+                      </button>
+                    </span>
+                  ) : null}
                 </div>
               ) : !loading && rankedSites.length === 0 ? (
                 <>
@@ -1045,6 +1135,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                     >
                       <RefreshCw size={14} /> 重新获取数据
                     </button>
+                    {manualPublicWeather ? (
+                      <p className="cloudsea-empty-refresh-hint">
+                        {range === 0
+                          ? "本地预览的手动更新只发布明日与后日批次；请切换到「明日」查看，或点「更新数据」拉取最新批次。"
+                          : "所选日期暂无可用批次数据，可能尚未更新或已过期。点「更新数据」拉取最新批次，通常需要几分钟。"}
+                      </p>
+                    ) : null}
                   </div>
                   {/* Without a qualified batch the catalogue places and their
                       detail entry remain reachable; only the score is missing. */}
@@ -1174,7 +1271,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
                   </span>
                 </div>
                 <p className="cloudsea-reference-note">
-                  条件指数综合真实 surface 天气与 pressure-level 模式证据；云底、云顶和山顶关系不是探空或现场仪器实测，也不是实拍概率。缺失 pressure 不推断垂直层位。
+                  条件指数综合真实地面天气与 pressure-level 模式证据；云底、云顶和山顶关系不是探空或现场仪器实测，也不是实拍概率。缺失气压层数据时不推断垂直层位。
                 </p>
               </div>
             </details>
@@ -1183,8 +1280,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           <MobileDataSheet
             title={selectedRanked?.site.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
             conclusion={mobileConclusion}
-            bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : dateLabel(primaryDate)}`}
-            status={visibleDataNotice}
+            bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : relativeRangeLabel(range, primaryDate, activeDates)}`}
+            status={visibleDataNotice || (slowLoading && loading ? "读取时间较长 · 可重试" : "")}
             previewStatus={previewStatus}
             selectionKey={outlookIntent ? "outlook-" + outlookIntent : null}
             collapseToPeek
@@ -1212,7 +1309,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               <p>{LEVEL_LABELS.map((entry) => entry.range).join(" · ")} · 数据不足</p>
             </details> : null}
             {!pickedPoint ? <div className="mobile-sheet-ranking" role="region" aria-label="云海山峰排行">
-              <h3>{phase === "morning" ? "晨间" : "傍晚"}云海 · {range === 3 ? `三日最优 ${dateLabel(primaryDate)}—${dateLabel(activeDates[2])}` : dateLabel(primaryDate)}</h3>
+              <h3>{phase === "morning" ? "晨间" : "傍晚"}云海 · {range === 3 ? `三日最优 ${dateLabel(primaryDate)}—${dateLabel(activeDates[2])}` : relativeRangeLabel(range, primaryDate, activeDates)}</h3>
               {hasActiveSnapshot ? (
                 <ScoreThresholdControl value={scoreThreshold} count={filteredRankedSites.length}
                   label="云海推荐门槛" testId="cloudsea-score-threshold" onChange={setScoreThreshold} />
@@ -1223,14 +1320,14 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               {!filteredRankedSites.length ? (
                 <div className="mobile-sheet-empty">
                   <p>{mobileRankingEmptyMessage}</p>
-                  {!loading && (!hasActiveSnapshot || !hasPublishedScore) ? (
+                  {(!loading && (!hasActiveSnapshot || !hasPublishedScore)) || (slowLoading && loading) ? (
                     <button
                       type="button"
                       className="cloudsea-refresh"
                       onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
                       disabled={manualPublicWeather ? manualProgress !== null : cooling}
                     >
-                      <RefreshCw size={14} /> 重新获取数据
+                      <RefreshCw size={14} /> {slowLoading && loading ? "重试读取" : "重新获取数据"}
                     </button>
                   ) : null}
                 </div>
