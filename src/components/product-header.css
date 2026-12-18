@@ -19,9 +19,19 @@
   .product-header .nav-tabs .nav-tab { height: auto; min-height: 44px; padding: 4px 8px; font-size: 13px; white-space: normal; }
   .product-header .nav-tab small { font-size: 11px; line-height: 1.3; }
   .product-header .app-header-controls { grid-area: controls; position: relative; width: 100%; justify-self: end; gap: 6px; flex-wrap: wrap; }
-  .product-header .event-status { flex: 1 0 180px; min-width: 0; font-size: 12px; gap: 6px; }
+  .product-header .event-status { flex: 1 0 180px; min-width: 0; font-size: 12px; gap: 6px; flex-wrap: wrap; row-gap: 0; }
+  /* Keep each phrase on one line. Letting narrow flex children wrap word by
+     word made the controls three text rows tall on Linux font fallback and
+     pushed the compact header past its 65px contract. */
+  .product-header .event-status > * { flex: 0 1 auto; white-space: nowrap; }
   .product-header .event-status b { font-size: 12px; }
   .product-header .source-button { flex: 0 0 auto; padding-inline: 8px; font-size: 11px; }
+}
+
+/* At the tight end of the desktop grid the least important event hint is
+   dropped so the night label and hours stay on at most two balanced rows. */
+@media (min-width: 1200px) and (max-width: 1359px) {
+  .product-header .event-status em { display: none; }
 }
 
 /* The topic toolbar is a normal-flow sibling; it never covers map content. */
