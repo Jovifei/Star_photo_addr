@@ -1,6 +1,7 @@
 "use client";
 
 import "./deferred-panels.css";
+import outlook from "./candidate-outlook.module.css";
 
 import { useMemo, useCallback } from "react";
 import { Sparkles, Trash2, RotateCcw, Cloud, CloudRain, Wind, Clock } from "lucide-react";
@@ -16,7 +17,7 @@ import type { CityCandidateStatus } from "@/data/cities";
 
 interface CandidateNightData {
   nightKey: string; score: number | null; statusTone: string; statusLabel: string;
-  reason: string; windowLabel: string; windowLength: number;
+  reason: string; windowLabel: string; windowLength: number; recommended: boolean;
   cloud: NightMetricSummary; precipitation: NightMetricSummary; wind: NightMetricSummary;
   sourceFetchedAt: string | null; model: string | null; scoreTime: string | null; aggregation: string | null;
   blockedFields: Array<{ label: string; missingHours: number; totalHours: number }>;
@@ -41,6 +42,24 @@ function getDateTabLabel(dateKey: string, index: number): { title: string; sub: 
   const title = index === 0 ? "今日" : index === 1 ? "明日" : index === 2 ? "后日" : ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][new Date(`${dateKey}T12:00:00Z`).getUTCDay()] ?? "夜间";
   return { title, sub: formatCalendarDate(dateKey) };
 }
+function summarizeCandidateNight(candidates: Array<{ candidate: CityCandidate; nights: Map<string, CandidateNightData> }>, nightKey: string) {
+  const ranked = candidates.flatMap(({ candidate, nights }) => {
+    const night = nights.get(nightKey);
+    return night && night.score !== null ? [{ name: candidate.name, score: night.score, recommended: night.recommended }] : [];
+  }).sort((left, right) => right.score - left.score);
+  const best = ranked[0];
+  const second = ranked[1];
+  if (!best) return { count: 0, result: "暂无可评分预报", comparison: null, qualification: null };
+
+  const leaders = ranked.filter((item) => item.score === best.score);
+  const recommended = leaders.filter((item) => item.recommended).length;
+  const result = leaders.length === 1 ? best.name + " · " + best.score + " 分" : leaders.length + " 地并列第一 · " + best.score + " 分";
+  const comparison = !second ? "仅一地可评分" : leaders.length > 1 ? "头两位同分" : "领先第二位 " + (best.score - second.score) + " 分";
+  const qualification = recommended === leaders.length ? "达到推荐条件" : recommended === 0 ? "参考分 · 未达到推荐条件" : recommended + " 地达到推荐条件 · 其余为参考分";
+  return { count: ranked.length, result, comparison, qualification };
+}
+
+
 export default function CandidateList({ candidates: propCandidates, activeId, onPick, onRemove }: {
   candidates?: CityCandidate[]; status?: CityCandidateStatus; activeId?: string;
   onPick: (candidate: CityCandidate) => void; onRemove?: (id: string) => void; onTrack?: (candidate: CityCandidate) => void;
@@ -68,7 +87,7 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
       nights.set(nightKey, {
         nightKey, score: result?.score ?? null, statusTone: result ? statusMeta(result.status).tone : "muted",
         statusLabel: forecast ? evidence.statusLabel : requestError ? "请求失败" : "加载中", reason,
-        windowLabel: result?.windowLabel ?? reason, windowLength: result?.window.length ?? 0,
+        windowLabel: result?.windowLabel ?? reason, windowLength: result?.window.length ?? 0, recommended: result?.status === "go",
         cloud: evidence.metrics.cloudCover, precipitation: evidence.metrics.precipitationProbability,
         wind: evidence.metrics.windSpeed,
         sourceFetchedAt: evidence.sourceFetchedAt, model: evidence.model,
@@ -76,7 +95,7 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
         blockedFields: evidence.blockedFields,
       });
     });
-    const currentNight = nights.get(selectedNight) ?? { nightKey: selectedNight, score: null, statusTone: "muted", statusLabel: "数据不足", reason: "暂无天气数据", windowLabel: "暂无数据", windowLength: 0,
+    const currentNight = nights.get(selectedNight) ?? { nightKey: selectedNight, score: null, statusTone: "muted", statusLabel: "数据不足", reason: "暂无天气数据", windowLabel: "暂无数据", windowLength: 0, recommended: false,
       cloud: { value: null, validHours: 0, totalHours: 0 }, precipitation: { value: null, validHours: 0, totalHours: 0 }, wind: { value: null, validHours: 0, totalHours: 0 },
       sourceFetchedAt: null, model: null, scoreTime: null, aggregation: null, blockedFields: [] };
     return { candidate, nights, currentNight };
@@ -106,6 +125,27 @@ export default function CandidateList({ candidates: propCandidates, activeId, on
           return <button key={key} type="button" role="tab" disabled={!ready} aria-selected={key === selectedNight} className={`candidate-date-tab ${key === selectedNight ? "candidate-date-tab--active" : ""}`} onClick={() => changeCatalogNight(key)} title={`${formatNightLabel(key, true)}；点击按该夜评分重排候选地点`}><span className="candidate-date-tab-title">{title}</span><span className="candidate-date-tab-sub">{sub}</span></button>;
         })}
       </div>
+      {nightKeys.length > 1 ? (
+        <div className={outlook.group} role="group" aria-label="明后日候选摘要">
+          {nightKeys.slice(1, 3).map((key, index) => {
+            const { title, sub } = getDateTabLabel(key, index + 1);
+            const summary = summarizeCandidateNight(evaluatedCandidates, key);
+            return (
+              <button key={key} type="button" className={outlook.day} disabled={!ready} aria-pressed={selectedNight === key} onClick={() => changeCatalogNight(key)}>
+                <span className={outlook.header}>
+                  <strong>{title} <time dateTime={key}>{sub}</time></strong>
+                  <span>可评分 {summary.count}/{candidates.length}</span>
+                </span>
+                <span>{candidates.length ? summary.result : "暂无候选地点"}</span>
+                {summary.comparison ? <span className={outlook.detail}>{summary.comparison}</span> : null}
+                {summary.qualification ? <span className={outlook.detail}>{summary.qualification}</span> : null}
+              </button>
+            );
+          })}
+          {requestError ? <p className={outlook.error} role="status">{requestError}</p> : null}
+        </div>
+      ) : null}
+
       <div className="candidate-cards-container">
         {!hasCandidates ? <div className="candidate-empty-state">
           <p className="candidate-empty-text">暂无候选对比点位。在地图上点击任意位置，或在右侧详情点击「加入候选对比」，即可纳入 7 天排行榜。</p>

@@ -225,11 +225,6 @@ export default function CloudSeaSiteDetail({
       </div>
 
       <div className="cs-detail-scroll-content">
-        <p className="cs-beta-note">
-          Beta · surface 湿度/风来自 Open-Meteo；云底、云顶、山顶关系与逆温为压力层数值模式推导，不是探空/现场云底仪实测；条件指数仍未做长期实拍事件概率校准。
-        </p>
-        <p className="cs-detail-summary">{win.summary}</p>
-
         <section className="cs-detail-card cs-hero-card">
           <div className="cs-hero-top">
             <div className="cs-hero-score-block">
@@ -257,7 +252,7 @@ export default function CloudSeaSiteDetail({
             <div className="cs-mini-metric">
               <div className="cs-mini-metric-head">
                 <span className="cs-mini-label">
-                  <Droplets size={11} /> 有效时次平均湿度
+                  <Droplets size={11} /> 湿度
                 </span>
                 <span className="cs-mini-val">
                   {win.humidity != null ? `${win.humidity}%` : "—"}
@@ -274,7 +269,7 @@ export default function CloudSeaSiteDetail({
             <div className="cs-mini-metric">
               <div className="cs-mini-metric-head">
                 <span className="cs-mini-label">
-                  <Mountain size={11} /> 模式层位落差
+                  <Mountain size={11} /> 落差
                 </span>
                 <span className="cs-mini-val">
                   {diff != null ? `${diff > 0 ? "+" : ""}${diff}m` : "—"}
@@ -291,7 +286,7 @@ export default function CloudSeaSiteDetail({
             <div className="cs-mini-metric">
               <div className="cs-mini-metric-head">
                 <span className="cs-mini-label">
-                  <Wind size={11} /> 风力稳定度
+                  <Wind size={11} /> 风力
                 </span>
                 <span className="cs-mini-val">
                   {win.windSpeed != null ? `${win.windSpeed}m/s` : "—"}
@@ -324,6 +319,11 @@ export default function CloudSeaSiteDetail({
             </small>
           </div>
         </section>
+
+        <p className="cs-detail-summary">{win.summary}</p>
+        <p className="cs-beta-note">
+          Beta · 地面湿度与风来自 Open-Meteo；云底、云顶、山顶关系与逆温为压力层数值模式推导，不是探空/现场云底仪实测；条件指数仍未做长期实拍事件概率校准。
+        </p>
 
         <section className="cs-detail-card cs-elevation-card">
           <div className="cs-card-header">

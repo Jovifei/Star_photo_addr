@@ -240,6 +240,12 @@ test.describe("responsive layout contract", () => {
       const map = await page.locator(".leaflet-container").first().boundingBox();
       expect(map!.y).toBeLessThanOrEqual(200);
       expect(map!.height).toBeGreaterThanOrEqual(120);
+      const comparison = page.locator(".cloudsea-outlook-strip, .fireglow-outlook-strip");
+      await expect(comparison).toBeVisible();
+      const comparisonBox = await comparison.boundingBox();
+      expect(comparisonBox!.y).toBeLessThan(map!.y + map!.height);
+      expect(comparisonBox!.y + comparisonBox!.height).toBeGreaterThan(map!.y);
+      expect(comparisonBox!.x).toBeGreaterThanOrEqual(map!.x + map!.width - 1);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 
       const explanation = page.locator(".forecast-method-note");

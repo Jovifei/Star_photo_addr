@@ -316,28 +316,30 @@ test("candidate batch recovers once after transient failure without manual refre
   const failureResponse = page.waitForResponse((response) => response.status() === 503 && isCandidateBatch(new URL(response.url())));
   releaseFailure();
   await failureResponse;
-  const status = page.getByTestId("candidate-forecast-request-status");
   const card = page.getByRole("group", { name: "太子尖 候选预报", exact: true });
-  // Give React animation frames even while the recovery clock is paused.
+  const provenance = card.getByTestId("candidate-provenance");
+  const score = card.locator(".candidate-score-number strong");
+  // The sidebar and detail table share the batch but load independently.
+  // Observe the failing location in the sidebar even if the table subscribed later.
   await expect.poll(async () => {
     await page.clock.runFor(16);
-    return (await status.allTextContents()).join(" ");
+    return (await provenance.allTextContents()).join(" ");
   }).toContain("天气服务暂时不可用");
   await expect(card).toBeVisible();
   await expect(card.locator(".candidate-status-pill")).toHaveText("请求失败");
-  await expect(card.getByTestId("candidate-provenance")).toContainText("天气服务暂时不可用");
-  await expect(card.locator(".candidate-score-number strong")).toHaveText("—");
-  // The response and recovery timer share the frozen failure instant.
+  await expect(score).toHaveText("—");
+
   await page.clock.pauseAt(new Date(firstFailureTime + 59_000));
   expect(attempts).toBe(1);
   await page.clock.fastForward(3_000);
-  await expect.poll(()=>attempts).toBe(2);
+  await expect.poll(() => attempts).toBe(2);
   await expect.poll(async () => {
     await page.clock.runFor(16);
-    return status.count();
-  }).toBe(0);
+    return (await score.allTextContents()).join("").trim();
+  }).toMatch(/^\d+$/);
+  await expect(provenance).not.toContainText("天气服务暂时不可用");
   await expect(page.locator(".star-window-table .cell-score").first()).toHaveText(/^\d+$/);
-  await expect(card.locator(".candidate-score-number strong")).toHaveText(/^\d+$/);
+  expect(attempts).toBe(2);
 });
 
 test("mobile waits until the candidate panel opens before loading candidate forecasts", async ({ page }, info) => {

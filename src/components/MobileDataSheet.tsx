@@ -126,7 +126,7 @@ export default function MobileDataSheet({
           ) : null}
         </div>
       </div>
-      {status && level !== "peek" ? <p className="mobile-data-sheet-status" role="status">{status}</p> : null}
+      {status && level !== "peek" ? <p className="mobile-data-sheet-status" role="status"><span className="mobile-data-sheet-status-text">{status}</span></p> : null}
       {mobile && bodyMounted ? <div className="mobile-data-sheet-body" data-testid="mobile-data-sheet-body">
         {typeof children === "function" ? children(level) : children}
         <button type="button" className="mobile-sheet-version" aria-label={`查看版本更新记录 ${APP_VERSION_LABEL}`}

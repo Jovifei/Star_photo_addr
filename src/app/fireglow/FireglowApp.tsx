@@ -17,12 +17,13 @@ import { createMapViewFocus } from "@/lib/mapViewFocus";
 import ProductHeader from "@/components/ProductHeader";
 import type { ObservingSite } from "@/lib/types";
 import type { FireGlowProbabilityLevel, FireGlowSnapshot, FireGlowWindowScore } from "@/lib/fireglow";
-import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality } from "@/lib/fireglowQuality";
+import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality, fireGlowSourceTimeAgeMs } from "@/lib/fireglowQuality";
 import { countFireGlowDataSites, fireGlowWindowLabel, fireGlowWindowStatus, hasFireGlowWindowData } from "@/lib/fireglowWindowStatus";
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import { formatCalendarDate, formatCompactCalendarDate } from "@/lib/nighttime";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
+import { useComparisonCandidateIds } from "@/hooks/useComparisonCandidateIds";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 
 const FireglowSiteDetail = dynamic(() => import("./FireglowSiteDetail"), {
@@ -34,6 +35,65 @@ const FireglowMap = dynamic(() => import("./FireglowMap"), { ssr: false });
 type Phase = "evening" | "morning";
 /** today-0 / +1 / +2 / 三日总览 */
 type RangeMode = 0 | 1 | 2 | 3;
+const OUTLOOK_DAYS = [{ offset: 1, label: "明日" }, { offset: 2, label: "后日" }] as const;
+const OUTLOOK_SOURCE_TIME = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+type OutlookScore = {
+  id: string;
+  name: string;
+  score: number;
+  meanScore: number | null;
+  peakTime: string | null;
+  sourceTime: string;
+};
+
+function OutlookMetrics({ point }: { point: OutlookScore }) {
+  return <span className="fireglow-outlook-metrics">
+    <span>窗口均分 {point.meanScore === null ? "—" : point.meanScore + " 分"}</span>
+    <span>峰值分 {point.score} 分</span>
+    <span>最佳时刻 {point.peakTime ?? "—"}</span>
+  </span>;
+}
+
+function outlookScores(
+  sites: ObservingSite[],
+  snapshot: FireGlowSnapshot | null | undefined,
+  phase: Phase,
+  date: string,
+  model: FireGlowSnapshot["model"],
+  error: string | undefined,
+  now: number,
+) {
+  const scores: OutlookScore[] = [];
+  let hasOlderData = false;
+  let oldestRetained: string | undefined;
+  for (const site of sites) {
+    const window = snapshot?.sites[site.id]?.[phase];
+    if (window?.score == null || fireGlowWindowStatus(window) !== "scored") continue;
+    const quality = fireGlowSiteQuality(snapshot, date, site.id, phase, model, error, now);
+    const source = snapshot?.provenance?.sourcesBySite[site.id]?.[0];
+    const sourceTime = source?.sourceFetchedAt;
+    if (quality.state !== "fresh") {
+      const older = ["expired", "stale", "refresh-failed"].includes(quality.state);
+      hasOlderData ||= older;
+      if (older && sourceTime && source.provider === "Open-Meteo" && source.model === model &&
+        source.dataset === "surface" && Number.isFinite(fireGlowSourceTimeAgeMs(sourceTime, now)) &&
+        (!oldestRetained || Date.parse(sourceTime) < Date.parse(oldestRetained))) oldestRetained = sourceTime;
+      continue;
+    }
+    if (!sourceTime) continue;
+    const mean = "meanScore" in window ? window.meanScore : null;
+    const meanScore = typeof mean === "number" && Number.isFinite(mean) && mean >= 0 && mean <= 100 ? mean : null;
+    scores.push({ id: site.id, name: site.name, score: window.score, meanScore, peakTime: window.peakTime, sourceTime });
+  }
+  return { scores, hasOlderData, oldestRetained };
+}
+
+function highestOutlookScore(scores: OutlookScore[]) {
+  return scores.reduce<OutlookScore | null>((best, score) => !best || score.score > best.score ? score : best, null);
+}
 
 const LEVEL_COLORS: Record<FireGlowProbabilityLevel, string> = {
   p20: "#5f7078",
@@ -125,6 +185,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   const [rangeMode, setRangeMode] = useState<RangeMode>(topicContext.initialRange);
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "evening");
   const [snapshots, setSnapshots] = useState<Record<string, FireGlowSnapshot | null>>({});
+  const [cachedOutlook, setCachedOutlook] = useState<Record<string, FireGlowSnapshot | null>>({});
   const [dateErrors, setDateErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
@@ -139,6 +200,8 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   const [pickedPoint, setPickedPoint] = useState<Coordinate | null>(topicContext.incoming.identity && !topicContext.transfer?.site ? { latitude: topicContext.incoming.identity.latitude, longitude: topicContext.incoming.identity.longitude } : null);
   const mobile = useMobilePanelViewport();
   const [scoreThreshold, setScoreThreshold] = useState(0);
+  const [comparisonSelection, setComparisonSelection] = useState<[string, string]>(["", ""]);
+  const preferredIds = useComparisonCandidateIds();
   const [qualityNow, setQualityNow] = useState<number | null>(null);
   const loadTokenRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
@@ -161,6 +224,8 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     () => (rangeMode === 3 ? [0, 1, 2].map((offset) => shiftDate(baseDate, offset)) : [shiftDate(baseDate, rangeMode)]),
     [baseDate, rangeMode],
   );
+
+  const outlookDates = useMemo(() => OUTLOOK_DAYS.map((day) => shiftDate(baseDate, day.offset)), [baseDate]);
 
   const load = useCallback(
     (dates: string[], { force = false }: { force?: boolean } = {}) => {
@@ -257,6 +322,30 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     return cleanup;
   }, [activeDates, load]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    // Background summary reads are cache-only. Only the existing date/range controls can initiate a forecast read.
+    void Promise.all(outlookDates.map(async (date) => {
+      let snapshot: FireGlowSnapshot | null = null;
+      try {
+        const response = await fetch(
+          `/api/fireglow/snapshot?date=${date}&model=${model}&cache_only=1`,
+          { signal: controller.signal, cache: "no-store" },
+        );
+        if (response.ok) {
+          const value = await response.json() as FireGlowSnapshot;
+          if (value?.date === date && value.model === model && value.sites && hasUsableFireGlowData(value)) snapshot = value;
+        }
+      } catch {
+        // A cache miss or transport error cannot stand in for a forecast.
+      }
+      return [`${model}|${date}`, snapshot] as const;
+    })).then((entries) => {
+      if (!controller.signal.aborted) setCachedOutlook(Object.fromEntries(entries));
+    });
+    return () => controller.abort();
+  }, [model, outlookDates]);
+
   // Re-evaluate at the first source expiry, including while a tab stays open.
   // Periodic and visibility checks also handle browser suspension/clock changes.
   useEffect(() => {
@@ -265,8 +354,8 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       clearTimeout(timer);
       const now = Date.now();
       setQualityNow(now);
-      const expiries = activeDates.flatMap((date) =>
-        Object.values(snapshots[date]?.provenance?.sourcesBySite ?? {}).flatMap((group) => Array.isArray(group) ? group : [])
+      const expiries = [...Object.values(snapshots), ...Object.values(cachedOutlook)].flatMap((snapshot) =>
+        Object.values(snapshot?.provenance?.sourcesBySite ?? {}).flatMap((group) => Array.isArray(group) ? group : [])
           .map((source) => Date.parse(source?.sourceFetchedAt ?? "") + FIRE_GLOW_FRESH_MS + 1)
           .filter((expiry) => Number.isFinite(expiry) && expiry > now),
       );
@@ -275,7 +364,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     timer = setTimeout(tick, 0);
     document.addEventListener("visibilitychange", tick);
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", tick); };
-  }, [activeDates, snapshots]);
+  }, [cachedOutlook, snapshots]);
 
   const ranked = useMemo<RankedSite[]>(() => {
     if (!directory || !activeDates.some((date) => snapshots[date])) return [];
@@ -327,6 +416,29 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   const visibleStatus = !directory && !directoryError ? "loading" : requestKey === activeDates.join("|") ? status : "loading";
   const visibleError = requestKey === activeDates.join("|") ? error : "";
   const now = qualityNow ?? 0;
+  const outlook = useMemo(() => {
+    const days = OUTLOOK_DAYS.map((day, index) => {
+      const date = outlookDates[index];
+      const retained = cachedOutlook[`${model}|${date}`];
+      const loaded = snapshots[date]?.model === model ? snapshots[date] : undefined;
+      const snapshot = loaded ?? retained;
+      const { scores, hasOlderData, oldestRetained } = outlookScores(directory ?? [], snapshot, phase, date, model, dateErrors[date], now);
+      const eligible = filterByScoreThreshold(scores, scoreThreshold).sort((a, b) => b.score - a.score);
+      return {
+        ...day, date, snapshot, eligible, validCount: snapshot ? scores.length : null,
+        surfaceCount: snapshot ? Object.values(snapshot.sites).filter((site) => hasFireGlowWindowData(site?.[phase])).length : null,
+        pending: (!directory && !directoryError) || (visibleStatus === "loading" && activeDates.includes(date))
+          || (!snapshot && retained === undefined && !dateErrors[date]),
+        hasOlderData, oldestRetained,
+      };
+    });
+    const nextDayIds = new Set(days[1].eligible.map((entry) => entry.id));
+    const common = days.some((day) => day.pending) ? [] : days[0].eligible.filter((entry) => nextDayIds.has(entry.id));
+    const commonIds = new Set(common.map(({ id }) => id));
+    const commonAfter = highestOutlookScore(days[1].eligible.filter((entry) => commonIds.has(entry.id)));
+    const delta = common[0] && commonAfter ? commonAfter.score - common[0].score : null;
+    return { days, common, delta };
+  }, [activeDates, cachedOutlook, dateErrors, directory, directoryError, model, now, outlookDates, phase, scoreThreshold, snapshots, visibleStatus]);
   const activeSnapshotsHaveUsableData = activeDates.some((date) => {
     const snapshot = snapshots[date];
     return snapshot ? hasUsableFireGlowData(snapshot) : false;
@@ -347,7 +459,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   ) ? "三日比较不完整：该地点部分日期的数据不可用或已降级。" : "";
   const selectedNotice = [selectedQuality?.notice, comparisonNotice].filter(Boolean).join(" ");
 
-  const focusSite = useCallback((site: RankedSite) => {
+  const focusSite = useCallback((site: Pick<RankedSite, "id" | "latitude" | "longitude">) => {
     setPickedPoint(null);
     setSelectedId(site.id);
     mapFocus.flyTo([site.latitude, site.longitude], zoom => Math.max(6, zoom), { duration: 0.6 });
@@ -400,6 +512,126 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
 
   usePublishTopicContext("/fireglow", catalogue, "observing", selectedId, pickedPoint, selectedDateKey, phase, topicContext.incoming, topicContext.preservedDate, model);
 
+  const changeRange = (range: RangeMode) => {
+    topicContext.acceptDate();
+    setRangeMode(range);
+  };
+
+
+  const available = outlook.common.filter(({ id }) => !comparisonSelection.includes(id));
+  const automatic = [...available.filter(({ id }) => preferredIds.has(id)), ...available.filter(({ id }) => !preferredIds.has(id))];
+  const comparisonSites = comparisonSelection.map((id, index) => {
+    const resolvedId = id || automatic[index === 1 && !comparisonSelection[0] ? 1 : 0]?.id;
+    return catalogue.find((site) => site.id === resolvedId);
+  });
+
+  function comparisonReason(day: (typeof outlook.days)[number], id: string) {
+    if (day.pending) return "读取中";
+    if (!day.snapshot) return "快照暂缺";
+    const quality = fireGlowSiteQuality(day.snapshot, day.date, id, phase, model, dateErrors[day.date], now);
+    switch (quality.state) {
+      case "fresh": return "低于 " + scoreThreshold + " 分门槛";
+      case "expired": return "原始来源已过期";
+      case "stale": return "旧数据，仅供参考";
+      case "refresh-failed": return "该日刷新失败";
+      case "excluded": return "降水条件排除";
+      case "no-window": return "无晨昏窗口";
+      case "unknown": return "来源或模型待核";
+      case "insufficient": return "当前时段无有效评分";
+    }
+  }
+
+  const outlookPanel = (
+    <section className="fireglow-outlook" aria-label="火烧云明后日比较">
+      <div className="fireglow-outlook-head">
+        <strong>{phase === "evening" ? "晚霞" : "朝霞"} · 明后日</strong>
+        <span>
+          {outlook.delta === null
+            ? "共同点位最高分差 —"
+            : "共同 " + outlook.common.length + " 点 · 最高分后日较明日 " + (outlook.delta > 0 ? "+" : "") + outlook.delta + " 分"}
+        </span>
+      </div>
+      <div className="fireglow-outlook-days">
+        {outlook.days.map((day) => {
+          const top = day.pending ? [] : day.eligible.slice(0, 2);
+          const best = top[0];
+          const tied = best ? day.eligible.filter((entry) => entry.score === best.score).length : 0;
+          const firstSource = top.reduce<string | null>((oldest, entry) =>
+            !oldest || Date.parse(entry.sourceTime) < Date.parse(oldest) ? entry.sourceTime : oldest, null);
+          const state = directoryError ? "点位目录不可用" : day.pending ? "读取中" : day.hasOlderData ? "存在旧数据"
+            : day.validCount === null ? "快照暂缺"
+            : !day.validCount ? "当前时段无有效评分"
+            : !best ? "无达门槛点位" : "";
+          return (
+            <button key={day.date} type="button" className="fireglow-outlook-day" aria-pressed={rangeMode === day.offset}
+              onClick={() => changeRange(day.offset)}>
+              <span className="fireglow-outlook-date"><strong>{day.label}</strong> {formatCompactCalendarDate(day.date)}</span>
+              {top.map((entry) => <span key={entry.id} className="fireglow-outlook-copy">
+                <strong>{entry.name}</strong>
+                <OutlookMetrics point={entry} />
+              </span>)}
+              {tied > 1 ? <small>{tied} 点并列首位</small> : null}
+              <small>
+                {model.toUpperCase()} · 有效 {day.pending ? "—" : day.validCount ?? "—"}
+                {" · 地面时段资料 "}{day.pending ? "—" : day.surfaceCount ?? "—"}/{directory?.length ?? "—"}
+                {firstSource ? " · " + OUTLOOK_SOURCE_TIME.format(new Date(firstSource)) + " 采集" : ""}
+                {state ? " · " + state : ""}
+                {day.oldestRetained ? " · 旧数据采集 " + OUTLOOK_SOURCE_TIME.format(new Date(day.oldestRetained)) : ""}
+              </small>
+            </button>
+          );
+        })}
+      </div>
+      <div className="fireglow-outlook-comparison">
+        <div className="fireglow-outlook-head">
+          <strong>同一地点两日对比</strong>
+          <span aria-live="polite">{!directory || outlook.days.some((day) => day.pending || !day.snapshot)
+            ? "有效共同地点待核" : "有效共同地点 " + outlook.common.length + " 个"}</span>
+        </div>
+        {comparisonSites.some(Boolean) ? <>
+          <div className="fireglow-outlook-selectors">
+            {comparisonSelection.map((id, index) => {
+              const selected = comparisonSites[index];
+              const options = outlook.common.filter((site) => site.id !== comparisonSites[1 - index]?.id);
+              return <label key={index}>
+                第 {index + 1} 个对照地点
+                <select value={id} onChange={(event) => {
+                  const next = event.currentTarget.value;
+                  setComparisonSelection((current) => index === 0 ? [next, current[1]] : [current[0], next]);
+                }}>
+                  <option value="">{!id && selected ? "自动 · " + selected.name : "自动选取"}</option>
+                  {id && selected && !options.some((site) => site.id === id) ? <option value={id}>{selected.name}</option> : null}
+                  {options.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+                </select>
+              </label>;
+            })}
+          </div>
+          <table className="fireglow-outlook-table" aria-label="同一地点两日对比">
+            <thead><tr><th scope="col">地点</th>
+              {outlook.days.map((day) => <th key={day.date} scope="col">{day.label} {formatCompactCalendarDate(day.date)}</th>)}
+            </tr></thead>
+            <tbody>{comparisonSites.map((site) => site ? (
+              <tr key={site.id}><th scope="row">{site.name}</th>
+                {outlook.days.map((day) => {
+                  const point = !day.pending && day.eligible.find((entry) => entry.id === site.id);
+                  return <td key={day.date}>{point ? (
+                    <button type="button" aria-label={"查看 " + site.name + " " + day.date + " 详情"}
+                      onClick={() => { changeRange(day.offset); focusSite(site); }}>
+                      <OutlookMetrics point={point} />
+                    </button>
+                  ) : <span>— {comparisonReason(day, site.id)}</span>}</td>;
+                })}
+              </tr>
+            ) : null)}</tbody>
+          </table>
+        </> : <p className="fireglow-outlook-empty">
+          {outlook.days.some((day) => day.pending) ? "等待两日预报" : "两日暂无同时满足来源与门槛的地点"}
+        </p>}
+      </div>
+    </section>
+  );
+
+
   return (
     <div className="fireglow-root app-shell">
       <TopicMapSearch sites={directory ?? initialDirectory} directoryLoading={!directory && !directoryError}
@@ -432,7 +664,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
                 aria-pressed={rangeMode === option.value}
                 className={rangeMode === option.value ? "active" : ""}
                 title={option.hint}
-                onClick={() => { topicContext.acceptDate(); setRangeMode(option.value); }}
+                onClick={() => changeRange(option.value)}
               >
                 {rangeOptionLabel(option, baseDate)}
               </button>
@@ -469,183 +701,188 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
         </p>
       </details>
 
-      <main
-        className="fireglow-workspace"
-        data-inspector-open={selectedSite ? "true" : "false"}
-      >
-        <div className="fireglow-map" aria-label="火烧云条件指数地图">
-          <FireglowMap
-            initialView={initialMapView}
-            ranked={ranked}
-            selectedId={selectedId}
-            pickedPoint={pickedPoint}
-            onMapReady={mapFocus.setMap}
-            onBasemapReady={() => setBasemapReady(true)}
-            levelColors={LEVEL_COLORS}
-            unknownMarkerColor={UNKNOWN_MARKER_COLOR}
-            onSelect={(id) => { setPickedPoint(null); setSelectedId(id); }}
-            onPick={(point) => { setSelectedId(null); setPickedPoint(point); }}
-          />
-          <BasemapPreview {...initialMapView} ready={basemapReady} />
-          {dataQualityNotice ? (
-            <div className="fireglow-map-status" role="status">
-              {dataQualityNotice}
-            </div>
-          ) : null}
-        </div>
+      <div className="topic-short-workspace">
+        <div className="fireglow-outlook-strip">{outlookPanel}</div>
 
-        <aside className="fireglow-panel" aria-label="火烧云条件指数排行">
-          <div className="fireglow-panel-head">
-            <strong>{phase === "evening" ? "晚霞条件排行" : "朝霞条件排行"}{rangeMode === 3 ? " · 三日最佳" : ` · ${dateLabel(activeDates[0])}`}</strong>
-            <span>{directoryError ? "点位目录不可用" : dataQualityNotice || (phaseUnavailableNotice ? "数据不足" : visibleStatus === "error" && !hasUsableData ? "数据不可用" : visibleStatus === "loading" ? "正在更新" : `符合 ≥${scoreThreshold}分 ${filteredRanked.length} 个点位`)}</span>
-          </div>
-          <ScoreThresholdControl
-            value={scoreThreshold}
-            count={filteredRanked.length}
-            label={phase === "evening" ? "晚霞参考门槛" : "朝霞参考门槛"}
-            testId="fireglow-score-threshold"
-            onChange={setScoreThreshold}
-          />
-          {visibleError && <p className="fireglow-error" role="status">{visibleError}</p>}
-          {phaseUnavailableNotice && <p className="fireglow-error fireglow-phase-unavailable" role="status">{phaseUnavailableNotice}</p>}
-          <ol className="fireglow-list">
-            {directoryError ? (
-              <li className="fireglow-empty fireglow-empty--error">点位目录加载失败，请重试加载目录</li>
-            ) : visibleStatus === "error" && !hasUsableData ? (
-              <li className="fireglow-empty fireglow-empty--error">暂无有效火烧云数据，请刷新重试</li>
-            ) : phaseUnavailableNotice ? (
-              <li className="fireglow-empty fireglow-empty--error">{phaseUnavailableNotice}</li>
-            ) : filteredRanked.length ? filteredRanked.map((site, index) => (
-              <li key={site.id}>
-                <button
-                  type="button"
-                  className={selectedId === site.id ? "active" : ""}
-                  onClick={() => focusSite(site)}
-                >
-                  <span className="fireglow-rank">{index + 1}</span>
-                  <span className="fireglow-site-copy">
-                    <strong>{site.name}</strong>
-                    <small>
-                      {site.province}
-                      {site.window.peakTime ? ` · 最佳 ${site.window.peakTime}` : ""}
-                      {site.window.momentLabel ? ` · ${site.window.momentLabel}` : ""}
-                    </small>
-                    <em>
-                      {site.window.vividness != null ? `鲜艳度 ${site.window.vividness.toFixed(2)}` : "鲜艳度 —"}
-                      {site.window.goldenTime ? ` · 金色 ${site.window.goldenTime}` : ""}
-                      {site.window.blueTime ? ` · 蓝色 ${site.window.blueTime}` : ""}
-                    </em>
-                    {site.days && (
-                      <span className="fireglow-day-chips" aria-label="三日条件指数">
-                        {site.days.map((day) => (
-                          <i key={day.date} data-level={day.level ?? "none"}>
-                            {formatCalendarDate(day.date)} {day.score ?? "—"}
-                          </i>
-                        ))}
-                      </span>
-                    )}
-                  </span>
-                  <span
-                    className="fireglow-score"
-                    data-level={markerLevelFor(
-                      site.window.score,
-                      site.window.probabilityLevel,
-                    )}
-                  >
-                    <b>{site.window.probabilityLabel ?? "—"}</b>
-                    <small>{fireGlowWindowLabel(site.window)}</small>
-                  </span>
-                </button>
-              </li>
-            )) : (
-              <li className="fireglow-empty">{visibleStatus === "loading" ? "正在读取所选日期的数据…" : `暂无达到 ≥${scoreThreshold} 分的地点；未评分原因可在地图点位中查看`}</li>
-            )}
-          </ol>
-          <details className="fireglow-reference-details" data-testid="fireglow-reference-details">
-            <summary>指数口径与色阶</summary>
-            <div className="fireglow-legend" aria-label="火烧云条件指数等级色阶">
-              <span>火烧云条件指数</span>
-              {levelLabels.map((entry) => (
-                <span key={entry.level}>
-                  <i style={{ background: LEVEL_COLORS[entry.level] }} />
-                  {entry.range}
-                </span>
-              ))}
-              <span>
-                <i
-                  className="fireglow-legend-unknown"
-                  style={{ background: UNKNOWN_MARKER_COLOR }}
-                />
-                未评分：数据不足 / 降水排除 / 无晨昏窗口
-              </span>
-            </div>
-            <p className="fireglow-footnote">
-              条件指数 = 云种加权画布（高云×0.75 / 中云×0.45 / 低云×0.10，口径来自开源 weather-sunset-predictor）
-              + 分相太阳高度（-6~+4°）+ 低云遮挡/能见度/阵风修正。气溶胶（CAMS AOD）为规划增强项；该指数不是实拍校准概率。
-            </p>
-          </details>
-        </aside>
-
-        <MobileDataSheet
-          title={selectedSite?.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "火烧云 · 选择点位")}
-          conclusion={mobileConclusion}
-          bestTime={selectedSite?.window.peakTime ? `最佳 ${selectedSite.window.peakTime} · ${dateLabel(selectedDateKey)}` : `${phase === "evening" ? "晚霞" : "朝霞"} · ${rangeMode === 3 ? "三日" : dateLabel(activeDates[0])}`}
-          status={[selectedNotice, visibleError, dataQualityNotice, phaseUnavailableNotice, visibleStatus === "loading" ? "正在读取所选日期的火烧云数据…" : ""].filter(Boolean).join(" ")}
-          selectionKey={selectedId ?? (pickedPoint ? `${pickedPoint.latitude.toFixed(4)},${pickedPoint.longitude.toFixed(4)}` : null)}
-        >{(level) => <>
-          {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近火烧云目录点位">
-            <p>所点坐标只用于找附近地点；下列指数属于目录点位，不代表该坐标的预测。</p>
-            {nearby.map(({ site, distanceKm }) => {
-              const forecast = ranked.find((entry) => entry.id === site.id);
-              return <button key={site.id} type="button" onClick={() => forecast ? focusSite(forecast) : mapFocus.flyTo([site.latitude, site.longitude], zoom => Math.max(6, zoom))}>
-                <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.probabilityLabel ?? fireGlowWindowLabel(forecast?.window)}</span>
-              </button>;
-            })}
-          </section> : null}
-          {selectedSite ? <div className="mobile-key-metrics">
-            <span>条件指数 <strong>{selectedSite.window.score ?? "—"}</strong></span>
-            <span>最佳时刻 <strong>{selectedSite.window.peakTime ?? "—"}</strong></span>
-            <span>低云遮挡 <strong>{selectedSite.window.lowCloud != null ? `${selectedSite.window.lowCloud}%` : "—"}</strong></span>
-            <span>中高云 <strong>{selectedSite.window.midCloud != null && selectedSite.window.highCloud != null ? `${selectedSite.window.midCloud}% / ${selectedSite.window.highCloud}%` : "—"}</strong></span>
-            {fireGlowWindowStatus(selectedSite.window) === "rain-excluded" ? <>
-              <span>参考降水 <strong>{selectedSite.window.precipitationMm != null ? `${selectedSite.window.precipitationMm} mm` : "未保留"}</strong></span>
-              <span>天气时次（非推荐） <strong>{selectedSite.window.referenceTime?.slice(11, 16) ?? "未保留"}</strong></span>
-            </> : null}
-          </div> : null}
-          {level === "full" && selectedSite ? <FireglowSiteDetail site={selectedSite} phase={phase} dateKey={selectedDateKey} dataQualityNotice={selectedNotice} onClose={() => setSelectedId(null)} /> : null}
-          {level === "full" ? <details className="mobile-sheet-explainer">
-            <summary>数据口径与地图色阶</summary>
-            <p>条件指数由云层结构、能见度与太阳高度启发式映射；地图色面为目录点位指数的 IDW 插值，不是卫星或雷达像素，也不是实拍校准概率。</p>
-            <p>{levelLabels.map((entry) => entry.range).join(" · ")} · 未评分：数据不足 / 降水排除 / 无晨昏窗口</p>
-          </details> : null}
-          {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="火烧云点位排行">
-            <h3>{phase === "evening" ? "晚霞" : "朝霞"}点位 · {rangeMode === 3 ? `三日最佳 ${dateLabel(activeDates[0])}—${dateLabel(activeDates[2])}` : dateLabel(activeDates[0])}</h3>
-            <ScoreThresholdControl value={scoreThreshold} count={filteredRanked.length}
-              label={phase === "evening" ? "晚霞参考门槛" : "朝霞参考门槛"}
-              testId="fireglow-score-threshold" onChange={setScoreThreshold} />
-            {(level === "full" ? filteredRanked : filteredRanked.slice(0, 5)).map((site) => <button key={site.id} type="button" onClick={() => focusSite(site)}>
-              <span>{site.name}</span><strong>{rangeMode === 3 ? `${dateLabel(activeDates.find((date) => snapshots[date]?.sites[site.id]?.[phase] === site.window) ?? activeDates[0])} · ` : ""}{site.window.probabilityLabel ?? fireGlowWindowLabel(site.window)}</strong>
-            </button>)}
-            {!filteredRanked.length ? <p>{mobileRankingEmptyMessage}</p> : null}
-          </div> : null}
-        </>}</MobileDataSheet>
-
-        {selectedSite && !mobile ? (
-          <ResponsiveTopicDetail
-            label={`${selectedSite.name}火烧云摄影详情`}
-            className="fireglow-detail-layer"
-            onClose={() => setSelectedId(null)}
-          >
-            <FireglowSiteDetail
-              site={selectedSite}
-              phase={phase}
-              dateKey={selectedDateKey}
-              dataQualityNotice={selectedNotice}
-              onClose={() => setSelectedId(null)}
+        <main
+          className="fireglow-workspace"
+          data-inspector-open={selectedSite ? "true" : "false"}
+        >
+          <div className="fireglow-map" aria-label="火烧云条件指数地图">
+            <FireglowMap
+              initialView={initialMapView}
+              ranked={ranked}
+              selectedId={selectedId}
+              pickedPoint={pickedPoint}
+              onMapReady={mapFocus.setMap}
+              onBasemapReady={() => setBasemapReady(true)}
+              levelColors={LEVEL_COLORS}
+              unknownMarkerColor={UNKNOWN_MARKER_COLOR}
+              onSelect={(id) => { setPickedPoint(null); setSelectedId(id); }}
+              onPick={(point) => { setSelectedId(null); setPickedPoint(point); }}
             />
-          </ResponsiveTopicDetail>
-        ) : null}
-      </main>
+            <BasemapPreview {...initialMapView} ready={basemapReady} />
+            {dataQualityNotice ? (
+              <div className="fireglow-map-status" role="status">
+                {dataQualityNotice}
+              </div>
+            ) : null}
+          </div>
+
+
+          <aside className="fireglow-panel" aria-label="火烧云条件指数排行">
+            <div className="fireglow-panel-head">
+              <strong>{phase === "evening" ? "晚霞条件排行" : "朝霞条件排行"}{rangeMode === 3 ? " · 三日最佳" : ` · ${dateLabel(activeDates[0])}`}</strong>
+              <span>{directoryError ? "点位目录不可用" : dataQualityNotice || (phaseUnavailableNotice ? "数据不足" : visibleStatus === "error" && !hasUsableData ? "数据不可用" : visibleStatus === "loading" ? "正在更新" : `符合 ≥${scoreThreshold}分 ${filteredRanked.length} 个点位`)}</span>
+            </div>
+            <ScoreThresholdControl
+              value={scoreThreshold}
+              count={filteredRanked.length}
+              label={phase === "evening" ? "晚霞参考门槛" : "朝霞参考门槛"}
+              testId="fireglow-score-threshold"
+              onChange={setScoreThreshold}
+            />
+            {visibleError && <p className="fireglow-error" role="status">{visibleError}</p>}
+            {phaseUnavailableNotice && <p className="fireglow-error fireglow-phase-unavailable" role="status">{phaseUnavailableNotice}</p>}
+            <ol className="fireglow-list">
+              {directoryError ? (
+                <li className="fireglow-empty fireglow-empty--error">点位目录加载失败，请重试加载目录</li>
+              ) : visibleStatus === "error" && !hasUsableData ? (
+                <li className="fireglow-empty fireglow-empty--error">暂无有效火烧云数据，请刷新重试</li>
+              ) : phaseUnavailableNotice ? (
+                <li className="fireglow-empty fireglow-empty--error">{phaseUnavailableNotice}</li>
+              ) : filteredRanked.length ? filteredRanked.map((site, index) => (
+                <li key={site.id}>
+                  <button
+                    type="button"
+                    className={selectedId === site.id ? "active" : ""}
+                    onClick={() => focusSite(site)}
+                  >
+                    <span className="fireglow-rank">{index + 1}</span>
+                    <span className="fireglow-site-copy">
+                      <strong>{site.name}</strong>
+                      <small>
+                        {site.province}
+                        {site.window.peakTime ? ` · 最佳 ${site.window.peakTime}` : ""}
+                        {site.window.momentLabel ? ` · ${site.window.momentLabel}` : ""}
+                      </small>
+                      <em>
+                        {site.window.vividness != null ? `鲜艳度 ${site.window.vividness.toFixed(2)}` : "鲜艳度 —"}
+                        {site.window.goldenTime ? ` · 金色 ${site.window.goldenTime}` : ""}
+                        {site.window.blueTime ? ` · 蓝色 ${site.window.blueTime}` : ""}
+                      </em>
+                      {site.days && (
+                        <span className="fireglow-day-chips" aria-label="三日条件指数">
+                          {site.days.map((day) => (
+                            <i key={day.date} data-level={day.level ?? "none"}>
+                              {formatCalendarDate(day.date)} {day.score ?? "—"}
+                            </i>
+                          ))}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className="fireglow-score"
+                      data-level={markerLevelFor(
+                        site.window.score,
+                        site.window.probabilityLevel,
+                      )}
+                    >
+                      <b>{site.window.probabilityLabel ?? "—"}</b>
+                      <small>{fireGlowWindowLabel(site.window)}</small>
+                    </span>
+                  </button>
+                </li>
+              )) : (
+                <li className="fireglow-empty">{visibleStatus === "loading" ? "正在读取所选日期的数据…" : `暂无达到 ≥${scoreThreshold} 分的地点；未评分原因可在地图点位中查看`}</li>
+              )}
+            </ol>
+            <details className="fireglow-reference-details" data-testid="fireglow-reference-details">
+              <summary>指数口径与色阶</summary>
+              <div className="fireglow-legend" aria-label="火烧云条件指数等级色阶">
+                <span>火烧云条件指数</span>
+                {levelLabels.map((entry) => (
+                  <span key={entry.level}>
+                    <i style={{ background: LEVEL_COLORS[entry.level] }} />
+                    {entry.range}
+                  </span>
+                ))}
+                <span>
+                  <i
+                    className="fireglow-legend-unknown"
+                    style={{ background: UNKNOWN_MARKER_COLOR }}
+                  />
+                  未评分：数据不足 / 降水排除 / 无晨昏窗口
+                </span>
+              </div>
+              <p className="fireglow-footnote">
+                条件指数 = 云种加权画布（高云×0.75 / 中云×0.45 / 低云×0.10，口径来自开源 weather-sunset-predictor）
+                + 分相太阳高度（-6~+4°）+ 低云遮挡/能见度/阵风修正。气溶胶（CAMS AOD）为规划增强项；该指数不是实拍校准概率。
+              </p>
+            </details>
+          </aside>
+
+          <MobileDataSheet
+            title={selectedSite?.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "火烧云 · 选择点位")}
+            conclusion={mobileConclusion}
+            bestTime={selectedSite?.window.peakTime ? `最佳 ${selectedSite.window.peakTime} · ${dateLabel(selectedDateKey)}` : `${phase === "evening" ? "晚霞" : "朝霞"} · ${rangeMode === 3 ? "三日" : dateLabel(activeDates[0])}`}
+            status={[selectedNotice, visibleError, dataQualityNotice, phaseUnavailableNotice, visibleStatus === "loading" ? "正在读取所选日期的火烧云数据…" : ""].filter(Boolean).join(" ")}
+            selectionKey={selectedId ?? (pickedPoint ? `${pickedPoint.latitude.toFixed(4)},${pickedPoint.longitude.toFixed(4)}` : null)}
+          >{(level) => <>
+            {pickedPoint ? <section className="mobile-nearby-sites" aria-label="附近火烧云目录点位">
+              <p>所点坐标只用于找附近地点；下列指数属于目录点位，不代表该坐标的预测。</p>
+              {nearby.map(({ site, distanceKm }) => {
+                const forecast = ranked.find((entry) => entry.id === site.id);
+                return <button key={site.id} type="button" onClick={() => forecast ? focusSite(forecast) : mapFocus.flyTo([site.latitude, site.longitude], zoom => Math.max(6, zoom))}>
+                  <strong>{site.name}</strong><span>距所点约 {distanceKm.toFixed(0)} km · {forecast?.window.probabilityLabel ?? fireGlowWindowLabel(forecast?.window)}</span>
+                </button>;
+              })}
+            </section> : null}
+            {selectedSite ? <div className="mobile-key-metrics">
+              <span>条件指数 <strong>{selectedSite.window.score ?? "—"}</strong></span>
+              <span>最佳时刻 <strong>{selectedSite.window.peakTime ?? "—"}</strong></span>
+              <span>低云遮挡 <strong>{selectedSite.window.lowCloud != null ? `${selectedSite.window.lowCloud}%` : "—"}</strong></span>
+              <span>中高云 <strong>{selectedSite.window.midCloud != null && selectedSite.window.highCloud != null ? `${selectedSite.window.midCloud}% / ${selectedSite.window.highCloud}%` : "—"}</strong></span>
+              {fireGlowWindowStatus(selectedSite.window) === "rain-excluded" ? <>
+                <span>参考降水 <strong>{selectedSite.window.precipitationMm != null ? `${selectedSite.window.precipitationMm} mm` : "未保留"}</strong></span>
+                <span>天气时次（非推荐） <strong>{selectedSite.window.referenceTime?.slice(11, 16) ?? "未保留"}</strong></span>
+              </> : null}
+            </div> : null}
+            {level === "full" && selectedSite ? <FireglowSiteDetail site={selectedSite} phase={phase} dateKey={selectedDateKey} dataQualityNotice={selectedNotice} onClose={() => setSelectedId(null)} /> : null}
+            {level === "full" ? <details className="mobile-sheet-explainer">
+              <summary>数据口径与地图色阶</summary>
+              <p>条件指数由云层结构、能见度与太阳高度启发式映射；地图色面为目录点位指数的 IDW 插值，不是卫星或雷达像素，也不是实拍校准概率。</p>
+              <p>{levelLabels.map((entry) => entry.range).join(" · ")} · 未评分：数据不足 / 降水排除 / 无晨昏窗口</p>
+            </details> : null}
+            {!pickedPoint ? <div className="mobile-sheet-ranking" aria-label="火烧云点位排行">
+              <h3>{phase === "evening" ? "晚霞" : "朝霞"}点位 · {rangeMode === 3 ? `三日最佳 ${dateLabel(activeDates[0])}—${dateLabel(activeDates[2])}` : dateLabel(activeDates[0])}</h3>
+              <ScoreThresholdControl value={scoreThreshold} count={filteredRanked.length}
+                label={phase === "evening" ? "晚霞参考门槛" : "朝霞参考门槛"}
+                testId="fireglow-score-threshold" onChange={setScoreThreshold} />
+              {(level === "full" ? filteredRanked : filteredRanked.slice(0, 5)).map((site) => <button key={site.id} type="button" onClick={() => focusSite(site)}>
+                <span>{site.name}</span><strong>{rangeMode === 3 ? `${dateLabel(activeDates.find((date) => snapshots[date]?.sites[site.id]?.[phase] === site.window) ?? activeDates[0])} · ` : ""}{site.window.probabilityLabel ?? fireGlowWindowLabel(site.window)}</strong>
+              </button>)}
+              {!filteredRanked.length ? <p>{mobileRankingEmptyMessage}</p> : null}
+            </div> : null}
+          </>}</MobileDataSheet>
+
+          {selectedSite && !mobile ? (
+            <ResponsiveTopicDetail
+              label={`${selectedSite.name}火烧云摄影详情`}
+              className="fireglow-detail-layer"
+              onClose={() => setSelectedId(null)}
+            >
+              <FireglowSiteDetail
+                site={selectedSite}
+                phase={phase}
+                dateKey={selectedDateKey}
+                dataQualityNotice={selectedNotice}
+                onClose={() => setSelectedId(null)}
+              />
+            </ResponsiveTopicDetail>
+          ) : null}
+        </main>
+      </div>
       <SnapshotSourceDisclosure snapshot={snapshots[selectedDateKey]} siteId={selectedId} />
     </div>
   );

@@ -42,7 +42,7 @@ export default function ProductHeader({
               title={`查看版本更新记录 (${APP_VERSION_LABEL})`}
               aria-label={`查看版本更新记录 ${APP_VERSION_LABEL}`}
             >
-              {APP_VERSION_LABEL}
+              更新记录
             </button>
           </div>
           <h1 className="app-header-title">{title}</h1>

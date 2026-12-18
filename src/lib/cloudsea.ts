@@ -1,6 +1,11 @@
 import { dataAgeMs } from "./forecastIntegrity";
 import { isValidProviderValue } from "./providerWeatherIntegrity";
-import { snapshotSourceTime, type SnapshotProvenance } from "./snapshotProvenance";
+import {
+  CLOUD_SEA_SNAPSHOT_RETENTION_MS,
+  snapshotSourceAgeMs,
+  snapshotSourceTime,
+  type SnapshotProvenance,
+} from "./snapshotProvenance";
 // Cloud-sea (云海条件指数) scoring for mountain observing sites.
 //
 // Surface cloud/RH/wind/precipitation describe whether moisture and low-cloud
@@ -16,9 +21,11 @@ import {
 import { CLOUD_SEA_SITES, type CloudSeaSite } from "@/lib/cloudseaSites";
 import {
   hasUsablePressureProfile,
+  isCompletePressureLevelSample,
   isThermodynamicPressureLevelSample,
 } from "@/lib/pressureIntegrity";
 import { pressureProfileAt } from "@/lib/pressureIntegrity";
+import { PRESSURE_LEVELS } from "@/lib/pressureLevels";
 import type { PressureForecastResponse, PressureLevelSample } from "@/lib/pressure";
 import {
   PRESSURE_PROVIDER_QUALITY_SCHEMA,
@@ -104,6 +111,13 @@ export interface CloudSeaSurfaceSummary {
   failedSites: number;
 }
 
+/** Full 17-level pressure completeness, counted separately from score output. */
+export interface CloudSeaFullPressureSummary {
+  /** Sites whose every morning and evening target hour has all 17 levels complete. */
+  completeSites: number;
+  totalSites: number;
+}
+
 export function hasValidCloudSeaCoverageCounts(
   summary: CloudSeaSurfaceSummary | CloudSeaPressureSummary | null | undefined,
   expectedSiteCount: number,
@@ -159,8 +173,20 @@ export interface CloudSeaSnapshot {
   source: string;
   stale: boolean;
   refreshError?: string;
+  coverageFallback?: {
+    attemptedAt: string;
+    surfaceAvailableSites: number;
+    pressureReceivedSites: number;
+    pressureCompleteSites: number;
+    scoredSites?: { morning: number; evening: number };
+    cause?: string;
+  };
   surface?: CloudSeaSurfaceSummary;
   pressure?: CloudSeaPressureSummary;
+  /** Actual 17-level completeness; never used to suppress a real low score. */
+  pressureFull17?: CloudSeaFullPressureSummary;
+  /** True once the original acquisition is older than the six-hour retention. */
+  scoresExpired?: boolean;
   sites: Record<string, CloudSeaSiteScore>;
 }
 
@@ -293,6 +319,69 @@ function hasSurfaceWindow(window: CloudSeaWindowScore): boolean {
     isValidProviderValue("wind_speed_10m", window.windSpeed);
 }
 
+const OLD_COORDINATE_SUMMARY = "旧快照使用旧坐标，当前机位天气与评分待刷新。";
+
+/**
+ * Terminal state written by qualifyCloudSeaSnapshot for the six summits whose
+ * snapshots predate the coordinate correction. Its source provenance is
+ * deliberately empty, so age-based retirement must not reinterpret that as a
+ * six-hour-old acquisition and overwrite the more specific reason.
+ */
+function isOldCoordinateWindow(window: CloudSeaWindowScore): boolean {
+  return window.summary === OLD_COORDINATE_SUMMARY &&
+    window.score === null &&
+    window.peakScore === null &&
+    (window.coverage?.scoreableHours ?? 0) === 0;
+}
+
+/**
+ * Six-hour score retirement. Freshness always comes from the original
+ * acquisition time in provenance, never from snapshot generation, cache writes
+ * or a page reload. After six hours every score leaves the display ("—" and out
+ * of the fresh ranking) while non-score weather facts stay visible as history.
+ * Windows already retired for old coordinates keep their own reason.
+ */
+export function withholdExpiredCloudSeaScores(
+  snapshot: CloudSeaSnapshot,
+  { now = Date.now(), maxAgeMs = CLOUD_SEA_SNAPSHOT_RETENTION_MS }:
+    { now?: number; maxAgeMs?: number } = {},
+): CloudSeaSnapshot {
+  const age = snapshotSourceAgeMs(snapshot.provenance, now);
+  if (age <= maxAgeMs) return snapshot;
+  const expire = (window: CloudSeaWindowScore): CloudSeaWindowScore => ({
+    ...window,
+    score: null,
+    peakScore: null,
+    peakTime: null,
+    conditionLevel: null,
+    conditionLabel: null,
+    probabilityLevel: null,
+    probabilityLabel: null,
+    summary: "评分基于超过 6 小时前的原始采集，已退出显示；气象事实仅作历史参考。",
+  });
+  let retired = false;
+  const retire = (window: CloudSeaWindowScore): CloudSeaWindowScore => {
+    if (isOldCoordinateWindow(window)) return window;
+    retired = true;
+    return expire(window);
+  };
+  const sites = Object.fromEntries(Object.entries(snapshot.sites).map(([id, windows]) => [id, {
+    morning: retire(windows.morning),
+    evening: retire(windows.evening),
+  }]));
+  // A snapshot holding only old-coordinate windows has nothing left to retire;
+  // keep the qualified reason instead of claiming a six-hour age we cannot know.
+  if (!retired) return snapshot;
+  return {
+    ...snapshot,
+    stale: true,
+    scoresExpired: true,
+    refreshError: [snapshot.refreshError, "原始采集超过 6 小时，评分已退出显示"]
+      .filter(Boolean).join("；"),
+    sites,
+  };
+}
+
 const RELOCATED_CLOUD_SEA_SITE_IDS = new Set([
   "cs-taizijian", "cs-qianniugang", "cs-longwangshan", "cs-guniujiang", "cs-lushan", "cs-donglingshan",
 ]);
@@ -310,7 +399,7 @@ export function qualifyCloudSeaSnapshot(snapshot: CloudSeaSnapshot): CloudSeaSna
   const clearOldSite = (window: CloudSeaWindowScore): CloudSeaWindowScore => ({
     ...CLOUD_SEA_EMPTY_WINDOW,
     coverage: window.coverage ? { ...window.coverage, surfaceValidHours: 0, scoreableHours: 0, pressureHours: 0 } : CLOUD_SEA_EMPTY_WINDOW.coverage,
-    summary: "旧快照使用旧坐标，当前机位天气与评分待刷新。",
+    summary: OLD_COORDINATE_SUMMARY,
   });
   const sites = Object.fromEntries(Object.entries(snapshot.sites).map(([id, windows]) => [id, {
     morning: RELOCATED_CLOUD_SEA_SITE_IDS.has(id) ? clearOldSite(windows.morning) : withhold(windows.morning),
@@ -1008,6 +1097,16 @@ export function buildCloudSeaSnapshot(
     totalSites - availableSites,
     Object.keys(pressureErrors).length,
   );
+  const full17CompleteSites = CLOUD_SEA_SITES.filter((site) => {
+    const response = pressureBySite[site.id];
+    if (!response || response.stale || response.model !== model) return false;
+    return [[5, 6, 7, 8], [17, 18, 19]].every(hours => hours.every(hour => {
+      const time = `${date}T${String(hour).padStart(2, "0")}:00`;
+      const profile = pressureProfileAt(response, time);
+      return profile !== null && profile.length === PRESSURE_LEVELS.length &&
+        profile.every(isCompletePressureLevelSample);
+    }));
+  }).length;
 
   return {
     scoreVersion: CLOUD_SEA_SCORE_VERSION,
@@ -1023,12 +1122,33 @@ export function buildCloudSeaSnapshot(
       sourcesBySite: Object.fromEntries(CLOUD_SEA_SITES.map((site) => {
         const surface = weatherByDate[date]?.[site.id] ?? weatherByDate[date]?.[site.name];
         const pressureSource = pressureBySite[site.id];
+        const surfaceGrid = surface?.sourceGrid;
+        const knownSurfaceGrid = surfaceGrid &&
+          ((model === "gfs" && ["ncep_gfs025", "ncep_gfs013"].includes(surfaceGrid.providerModel)) ||
+            (model === "icon" && surfaceGrid.providerModel === "icon_global")) &&
+          Number.isFinite(surfaceGrid.latitude) && Math.abs(surfaceGrid.latitude) <= 90 &&
+          Number.isFinite(surfaceGrid.longitude) && Math.abs(surfaceGrid.longitude) <= 180 &&
+          Number.isFinite(surfaceGrid.elevation);
+        const surfaceFields = ["cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "relative_humidity_2m", "wind_speed_10m", "precipitation"] as const;
+        const surfaceTimes = surface?.time.filter((time, index) => time.startsWith(`${date}T`) &&
+          surfaceFields.every(field => isValidProviderValue(field, surface[field]?.[index])));
+        const pressureTimes = pressureSource?.hourly.filter(hour => hour.time.startsWith(`${date}T`) &&
+          hasUsablePressureProfile(pressureProfileAt(pressureSource, hour.time, hour.epochSeconds))).map(hour => hour.time);
         // Omitted data sets belong to coverage, not to an invented source
         // timestamp. A PRESENT source with an invalid timestamp still
         // contributes an invalid provenance entry and fails freshness closed.
         return [site.id, [
-          ...(surface ? [snapshotSourceTime("surface", model, surface.sourceFetchedAt)] : []),
-          ...(pressureSource ? [snapshotSourceTime("pressure", pressureSource.model, pressureSource.fetchedAt)] : []),
+          ...(surface ? [{ ...snapshotSourceTime("surface", model, surface.sourceFetchedAt),
+            ...(knownSurfaceGrid && surfaceGrid ? { nativeGrid: {
+              providerModel: surfaceGrid.providerModel, latitude: surfaceGrid.latitude,
+              longitude: surfaceGrid.longitude, elevationM: surfaceGrid.elevation,
+            } } : {}), effectiveTimes: surfaceTimes }] : []),
+          ...(pressureSource ? [{ ...snapshotSourceTime("pressure", pressureSource.model, pressureSource.fetchedAt),
+            ...(pressureSource.verticalReference === "native-grid-v2" && Number.isFinite(pressureSource.nativeGridElevationM)
+              ? { nativeGrid: { providerModel: pressureSource.providerModel ?? null,
+                latitude: pressureSource.modelLatitude ?? null, longitude: pressureSource.modelLongitude ?? null,
+                elevationM: pressureSource.nativeGridElevationM ?? null } } : {}),
+            effectiveTimes: pressureTimes }] : []),
         ]];
       })),
     },
@@ -1052,6 +1172,10 @@ export function buildCloudSeaSnapshot(
       totalSites,
       failedSites: Math.min(totalSites, failedSites),
     },
+    // Completeness evidence stays separate from scoring eligibility. A site
+    // with fewer than 17 complete levels can still publish a real score under
+    // the original >=6-level rule; it simply is not "full 17-level complete".
+    pressureFull17: { completeSites: full17CompleteSites, totalSites },
     sites: sitesRecord,
   };
 }

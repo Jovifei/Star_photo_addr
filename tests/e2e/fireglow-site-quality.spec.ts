@@ -65,8 +65,9 @@ test("selection follows the chosen date and phase, including a null phase score"
   let firstDate = "";
   const fetched = new Date().toISOString();
   await page.route("**/api/fireglow/snapshot**", async (route) => {
-    const date = new URL(route.request().url()).searchParams.get("date")!;
-    firstDate ||= date;
+    const params = new URL(route.request().url()).searchParams;
+    const date = params.get("date")!;
+    if (!params.has("cache_only")) firstDate ||= date;
     await route.fulfill({ json: snapshot(date, fetched, date === firstDate, date === firstDate ? null : 70) });
   });
   await page.goto("/fireglow?model=icon");

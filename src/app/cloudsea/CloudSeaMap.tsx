@@ -109,7 +109,12 @@ export default function CloudSeaMap({
                   className="topic-site-marker"
                   radius={isSelected ? 10 : isUnknown ? 6 : 7}
                   pathOptions={{
-                    color: isSelected ? "#ffffff" : color,
+                    // 点位在深色底图上用浅色描边勾出轮廓；选中时加粗为纯白。
+                    color: isSelected
+                      ? "#ffffff"
+                      : isUnknown
+                        ? "rgba(234, 244, 247, 0.38)"
+                        : "rgba(234, 244, 247, 0.72)",
                     weight: isSelected ? 3 : 1.5,
                     fillColor: color,
                     fillOpacity: isUnknown ? 0.38 : 0.88,
@@ -121,9 +126,9 @@ export default function CloudSeaMap({
                   }}
                 >
                   <Popup className="cloudsea-popup">
-                    <div style={{ color: "#041018", minWidth: "180px" }}>
+                    <div style={{ color: "#eaf4f7", minWidth: "180px" }}>
                       <h3
-                        style={{ margin: "0 0 4px", fontSize: "14px" }}
+                        style={{ margin: "0 0 4px", fontSize: "14px", color: "#f0f7f9" }}
                       >
                         {site.name}（{site.altitude}m）
                       </h3>
@@ -131,7 +136,7 @@ export default function CloudSeaMap({
                         style={{
                           margin: "0 0 6px",
                           fontSize: "12px",
-                          color: "#555",
+                          color: "#9ab7c6",
                         }}
                       >
                         {site.province} · {site.viewpoint}
@@ -139,20 +144,24 @@ export default function CloudSeaMap({
                       <div
                         style={{
                           display: "flex",
+                          flexWrap: "wrap",
                           justifyContent: "space-between",
+                          gap: "2px 8px",
                           fontWeight: "bold",
                           marginBottom: "4px",
                         }}
                       >
-                        <span>
+                        <span style={{ whiteSpace: "nowrap" }}>
                           窗口平均条件指数: {windowScore.conditionLabel ?? "—"}
                         </span>
                         <span
                           style={{
                             color:
                               windowScore.cloudPosition === "above"
-                                ? "#27ae60"
-                                : "#d35400",
+                                ? "#7ce6a8"
+                                : "#ffc266",
+                            textAlign: "end",
+                            whiteSpace: "nowrap",
                           }}
                         >
                           {windowScore.peakTime ? `${windowScore.peakTime} 层位 · ` : ""}{windowScore.positionLabel}
@@ -162,7 +171,7 @@ export default function CloudSeaMap({
                       {windowScore.score == null ? (
                         <div className="cloudsea-popup-unavailable">数据不足</div>
                       ) : null}
-                      <div style={{ fontSize: "11px", color: "#666" }}>
+                      <div style={{ fontSize: "11px", color: "#8aa5b2" }}>
                         {windowScore.cloudPosition === "in" ? "最高有云采样层" : "模式云顶"}: {windowScore.cloudTopM != null ? `${windowScore.cloudTopM}m` : "—"} · {windowScore.cloudPosition === "in" ? "最低有云采样层" : "模式云底"}:{" "}
                         {windowScore.cloudBaseM != null
                           ? `${windowScore.cloudBaseM}m`

@@ -1561,3 +1561,908 @@
     scrollbar-gutter: auto;
   }
 }
+
+.cloudsea-outlook-strip {
+  flex: none;
+  min-width: 0;
+  padding: 8px 12px 2px;
+}
+
+.cloudsea-outlook {
+  min-width: 0;
+  color: var(--cs-text);
+}
+
+.cloudsea-outlook-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-bottom: 7px;
+}
+
+.cloudsea-outlook-heading h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.cloudsea-outlook-heading span,
+.cloudsea-outlook-meta,
+.cloudsea-outlook-empty {
+  color: var(--cs-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.cloudsea-outlook-days {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 7px;
+}
+
+.cloudsea-outlook-day {
+  min-width: 0;
+  padding: 0 7px 6px;
+  border: 1px solid var(--cs-line);
+  border-radius: 9px;
+  background: #091b25;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.cloudsea-outlook-date,
+.cloudsea-outlook-peaks button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  text-align: start;
+  font: inherit;
+}
+
+.cloudsea-outlook-date {
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+
+.cloudsea-outlook-date small,
+.cloudsea-outlook-date span {
+  color: var(--cs-muted);
+  font-size: 11px;
+}
+
+.cloudsea-outlook-date[aria-pressed="true"],
+.cloudsea-outlook button:hover {
+  color: #a7edf1;
+}
+
+.cloudsea-outlook :is(button, select):focus-visible {
+  outline: 2px solid #9bdadd;
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.cloudsea-outlook-meta,
+.cloudsea-outlook-empty {
+  margin: 0 0 2px;
+}
+
+.cloudsea-outlook-peaks {
+  margin: 3px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cloudsea-outlook-peaks li {
+  border-top: 1px solid var(--cs-line);
+}
+
+.cloudsea-outlook-peaks button {
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 13px;
+}
+
+.cloudsea-outlook-peaks small {
+  color: #9bcfd6;
+  font-size: 12px;
+}
+
+.cloudsea-outlook-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cloudsea-outlook-metrics span {
+  min-width: 0;
+}
+
+.cloudsea-outlook-comparison {
+  min-width: 0;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cs-line);
+}
+
+.cloudsea-outlook-comparison-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+
+.cloudsea-outlook-comparison-heading h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.cloudsea-outlook-comparison-heading span,
+.cloudsea-outlook-selection label,
+.cloudsea-outlook-no-value {
+  color: var(--cs-muted);
+  font-size: 12px;
+}
+
+.cloudsea-outlook-selection {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 2px 0 6px;
+}
+
+.cloudsea-outlook-selection label {
+  min-width: 0;
+}
+
+.cloudsea-outlook-selection select {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 2px;
+  padding: 2px 5px;
+  border: 1px solid var(--cs-line-strong);
+  border-radius: 6px;
+  background: #091b25;
+  color: var(--cs-text);
+  font: inherit;
+}
+
+.cloudsea-outlook-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cloudsea-outlook-table th,
+.cloudsea-outlook-table td {
+  padding: 2px 5px;
+  border-bottom: 1px solid var(--cs-line);
+  text-align: start;
+}
+
+.cloudsea-outlook-table th:first-child {
+  width: 24%;
+}
+
+.cloudsea-outlook-table button {
+  width: 100%;
+  min-height: 44px;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: #9bcfd6;
+  text-align: start;
+  cursor: pointer;
+}
+
+.cloudsea-outlook-table small {
+  font-size: inherit;
+}
+
+.cloudsea-outlook button:active:not(:disabled) {
+  background: rgba(72, 181, 181, .18);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cloudsea-outlook button {
+    transition: background-color 150ms ease-out, color 150ms ease-out;
+  }
+}
+
+@media (min-width: 1200px) {
+  .cloudsea-outlook {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 12px;
+    align-items: start;
+  }
+
+  .cloudsea-outlook-heading {
+    grid-area: 1 / 1;
+  }
+
+  .cloudsea-outlook-days {
+    grid-area: 2 / 1;
+  }
+
+  .cloudsea-outlook-comparison {
+    grid-area: 1 / 2 / 3;
+    margin: 0;
+    padding: 0 0 0 12px;
+    border-top: 0;
+    border-inline-start: 1px solid var(--cs-line);
+  }
+}
+
+.cloudsea-outlook-retry {
+  min-height: 44px;
+  padding: 4px 7px;
+  border: 1px solid var(--cs-line);
+  border-radius: 6px;
+  background: transparent;
+  color: #a7edf1;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cloudsea-outlook-retry:disabled {
+  color: var(--cs-muted);
+  cursor: default;
+}
+
+.cloudsea-model-compatibility {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 8px 18px 0;
+  padding: 4px 9px;
+  border: 1px solid var(--cs-line);
+  border-radius: 9px;
+  background: #0d2732;
+  color: var(--cs-text);
+  font-size: 13px;
+}
+
+.cloudsea-model-compatibility p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.cloudsea-model-compatibility button {
+  min-height: 44px;
+  padding: 5px 10px;
+  border: 1px solid #82b8c3;
+  border-radius: 6px;
+  background: #143c48;
+  color: #edfbff;
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-model-compatibility {
+    margin-inline: 12px;
+  }
+}
+
+/* ============================================================
+   STAR-20261213-01 · 展示层优化（苹果风格 UI 审计）
+   仅视觉与排版；不改地图色阶数据、评分与取数逻辑。
+   ============================================================ */
+
+.cloudsea-root {
+  --cs-accent: #79cfe2;
+}
+
+/* A02 图例：色点承载色阶，文字使用正文色，避免白字压彩底 */
+.cloudsea-legend-chip {
+  gap: 5px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  color: var(--cs-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.cloudsea-legend-dot {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28);
+}
+
+.cloudsea-legend-unknown {
+  border: 0;
+  opacity: 0.85;
+}
+
+.cloudsea-legend-unknown .cloudsea-legend-dot {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.55);
+}
+
+/* A13 可交互强调色统一到主题观察色 */
+.cloudsea-controls .segmented button.active {
+  background: var(--cs-accent);
+  color: #02131c;
+  box-shadow: 0 6px 18px rgba(121, 207, 226, 0.26);
+}
+
+.cloudsea-refresh:hover:not(:disabled) {
+  border-color: var(--cs-accent);
+  color: #d9f3f8;
+}
+
+.cloudsea-card.selected {
+  border-color: var(--cs-accent);
+  box-shadow: 0 0 0 1px var(--cs-accent), 0 8px 24px rgba(121, 207, 226, 0.14);
+}
+
+.cloudsea-card:focus-visible,
+.cloudsea-reference-details > summary:focus-visible {
+  outline-color: var(--cs-accent);
+}
+
+.cloudsea-sidebar .score-threshold-control-head strong {
+  color: #9fe4ef;
+}
+
+.cloudsea-sidebar .score-threshold-control:focus-within {
+  outline-color: var(--cs-accent);
+}
+
+/* A01/A14 分值等数字使用表格式数字，避免切换时宽度跳动 */
+.cloudsea-score-badge,
+.cs-hero-score-number,
+.cloudsea-outlook :is(strong, small, td),
+.cs-mini-val,
+.mobile-key-metrics strong,
+.cloudsea-outlook-table {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* A07 窄分数列中的位置徽标允许换行，不贴边裁切 */
+.cloudsea-card-header {
+  gap: 10px;
+}
+
+.cloudsea-card-score {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 58%;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.cloudsea-card-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cloudsea-pos-badge {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  text-align: end;
+  line-height: 1.3;
+}
+
+.cloudsea-card-name {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-card-score {
+    max-width: 44%;
+  }
+}
+
+/* A05 数据状态压缩为两行；完整文本保留在 DOM 与 title 中 */
+.cloudsea-evidence-status {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* A08 小字可读性：正文级信息不低于 11px */
+.cloudsea-score-state,
+.cloudsea-popup-unavailable,
+.cloudsea-card-evidence,
+.cloudsea-legend-chip,
+.cs-date-chip,
+.cs-mini-metric-head,
+.cs-pressure-evidence-label,
+.cs-pressure-evidence small,
+.cs-gap-meta,
+.cs-cloud-stats-inline,
+.cs-cloud-base-label,
+.cs-tile-pill,
+.cs-spot-badge,
+.cs-gear-label,
+.cs-gear-tip,
+.cloudsea-profile-strip label {
+  font-size: 11px;
+}
+
+.cloudsea-card-sub {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.cs-gear-tip {
+  line-height: 1.45;
+}
+
+/* A11 详情关闭按钮：视觉紧凑，热区 44×44 */
+.cs-detail-close-btn {
+  width: 44px;
+  height: 44px;
+  margin: -6px -7px 0 0;
+  border-radius: 10px;
+}
+
+/* A12 去掉霓虹光晕，统一为和卡片一致的可读色阶 */
+.cs-hero-score-number[data-level="p20"] { color: #9db0ba; text-shadow: none; }
+.cs-hero-score-number[data-level="p40"] { color: #63d6d6; text-shadow: none; }
+.cs-hero-score-number[data-level="p60"] { color: #6cbcf4; text-shadow: none; }
+.cs-hero-score-number[data-level="p80"] { color: #8fb6ff; text-shadow: none; }
+.cs-hero-score-number[data-level="p90"] { color: #b4c4ff; text-shadow: none; }
+.cs-hero-score-number[data-level="p100"] { color: #d3b8ff; text-shadow: none; }
+
+/* A20 语义徽标提亮，保证暗底小字对比 */
+.cloudsea-pos-badge.good { color: #7ce6a8; border-color: rgba(46, 204, 113, 0.42); }
+.cloudsea-pos-badge.bad { color: #ff9a8c; border-color: rgba(231, 76, 60, 0.46); }
+.cloudsea-pos-badge.warn { color: #ffc266; border-color: rgba(243, 156, 18, 0.46); }
+.cloudsea-pos-badge.muted { color: #b6c2c7; }
+
+/* A10 Leaflet 缩放与来源控件深色化，保持地图材质一致 */
+.cloudsea-root .leaflet-bar {
+  border-color: rgba(121, 207, 226, 0.24);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.cloudsea-root .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  line-height: 44px;
+  background: rgba(4, 16, 24, 0.92);
+  border-bottom-color: rgba(121, 207, 226, 0.18);
+  color: #dff2f7;
+}
+
+.cloudsea-root .leaflet-bar a:hover {
+  background: rgba(10, 30, 44, 0.96);
+  color: #ffffff;
+}
+
+.cloudsea-root .leaflet-bar a.leaflet-disabled {
+  background: rgba(4, 16, 24, 0.7);
+  color: #5c7683;
+}
+
+.cloudsea-root .leaflet-control-attribution {
+  background: rgba(4, 16, 24, 0.78);
+  color: #8aa5b2;
+  border-radius: 6px 0 0 0;
+}
+
+.cloudsea-root .leaflet-control-attribution a {
+  color: #9fe4ef;
+}
+
+/* A21 深色滚动条 */
+.cloudsea-root .cloudsea-site-list,
+.cloudsea-root .cs-detail-scroll-content,
+.cloudsea-root .cloudsea-outlook {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(121, 207, 226, 0.28) transparent;
+}
+
+.cloudsea-root .cloudsea-site-list::-webkit-scrollbar,
+.cloudsea-root .cloudsea-outlook::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.cloudsea-root .cloudsea-site-list::-webkit-scrollbar-thumb,
+.cloudsea-root .cloudsea-outlook::-webkit-scrollbar-thumb {
+  background: rgba(121, 207, 226, 0.26);
+  border-radius: 999px;
+}
+
+/* A19 320px：分段控件不硬折行，允许横向轻扫 */
+@media (max-width: 360px) {
+  .cloudsea-controls .segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cloudsea-controls .segmented::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cloudsea-controls .segmented button {
+    flex: 0 0 auto;
+    padding: 0 10px;
+  }
+
+  .cloudsea-controls .segmented button small {
+    font-size: 10px;
+  }
+
+  .cloudsea-sidebar-header {
+    align-items: flex-start;
+  }
+}
+
+/* A03 首屏顺序：地图与推荐榜 → Beta 说明 → 明后日总览。
+   .topic-short-workspace 为 display:contents，用其子元素选择器命中实际
+   flex/grid 项目；短横屏（≤520px 高）保持既有网格/右栏布局，不参与重排。 */
+@media (max-width: 1199px) and (min-height: 521px) {
+  .topic-short-workspace > .cloudsea-body { order: 1; }
+  .topic-short-workspace > .cloudsea-beta-banner.forecast-method-note { order: 2; }
+  .topic-short-workspace > .cloudsea-outlook-strip { order: 3; padding-top: 4px; }
+}
+
+@media (min-width: 1200px) and (min-height: 521px) {
+  .cloudsea-root {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .topic-short-workspace > .cloudsea-body {
+    order: 1;
+    flex: 0 0 auto;
+    height: calc(100dvh - 110px);
+    min-height: 480px;
+  }
+
+  .topic-short-workspace > .cloudsea-beta-banner.forecast-method-note {
+    order: 2;
+    margin-top: 4px;
+  }
+
+  .topic-short-workspace > .cloudsea-outlook-strip {
+    order: 3;
+    padding-top: 6px;
+    padding-bottom: 24px;
+  }
+}
+
+/* A18 移动数据面板状态：两行内呈现，完整文本仍可读屏 */
+@media (max-width: 1199px) {
+  .cloudsea-root .mobile-data-sheet-status {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* A08 空状态正文可读性 */
+.cloudsea-empty-threshold,
+.cloudsea-empty-no-score {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* A03 补充：来源与时间始终排在主工作区与明后日总览之后 */
+@media (max-width: 1199px) and (min-height: 521px) {
+  .cloudsea-root > .snapshot-source-note { order: 4; }
+}
+
+@media (min-width: 1200px) and (min-height: 521px) {
+  .cloudsea-root > .snapshot-source-note { order: 4; }
+}
+
+/* A04/A12 详情 hero：窄容器内不重叠，数字改用系统无衬线 */
+.cs-hero-top {
+  flex-wrap: wrap;
+}
+
+.cs-hero-badge-block {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cs-summary-hint {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cs-hero-score-number {
+  font-family: var(--font-sans);
+  letter-spacing: -0.02em;
+}
+
+.cs-date-chip {
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .cs-hero-top {
+    align-items: flex-start;
+  }
+
+  .cs-hero-badge-block {
+    align-items: flex-start;
+    flex-basis: 100%;
+    gap: 6px;
+  }
+
+  .cs-hero-score-number {
+    font-size: 34px;
+  }
+
+  .cs-summary-hint {
+    text-align: start;
+  }
+}
+
+/* ============================================================
+   STAR-20261214-01 · 第二轮展示层精修（苹果风格找差）
+   仅视觉、排版与展示文案；不改评分、取数、资格、批次与 API。
+   ============================================================ */
+
+/* B02 短横屏与竖屏一致：地图/数据面板先于明后日总览，避免首屏只剩列表。 */
+@media (max-width: 1199px) {
+  .topic-short-workspace > .cloudsea-body { order: 1; }
+  .topic-short-workspace > .cloudsea-beta-banner.forecast-method-note { order: 2; }
+  .topic-short-workspace > .cloudsea-outlook-strip { order: 3; }
+  .cloudsea-root > .snapshot-source-note { order: 4; }
+}
+
+/* B01 地图弹窗在深色材质上使用正文色，避免深字压深底。 */
+.cloudsea-root .cloudsea-popup .leaflet-popup-close-button {
+  color: #9ab7c6;
+  font-size: 18px;
+}
+
+.cloudsea-root .cloudsea-popup .leaflet-popup-close-button:hover {
+  color: #eaf4f7;
+}
+
+.cloudsea-root .cloudsea-popup .leaflet-popup-content {
+  margin: 12px 14px;
+}
+
+/* B03 Leaflet 缩放控件命中区域 44/48px；用更高特异性压过 leaflet.css。 */
+.cloudsea-root .leaflet-touch .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  line-height: 44px;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-root .cloudsea-map-pane .leaflet-touch .leaflet-bar a {
+    width: 48px;
+    height: 48px;
+    line-height: 48px;
+  }
+}
+
+.cloudsea-root .leaflet-container .leaflet-control-attribution,
+.cloudsea-root .leaflet-container .leaflet-control-attribution a {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+/* B04 数据状态压缩为两行：把截断放在无内边距的内层，避免外层 padding
+   里露出第三行残缺字形。完整文本保留在 DOM 与 title。 */
+.cloudsea-evidence-status {
+  display: block;
+}
+
+.cloudsea-evidence-status-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1199px) {
+  .cloudsea-root .mobile-data-sheet-status {
+    display: block;
+  }
+
+  .cloudsea-root .mobile-data-sheet-status-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* B05 详情坐标行：标签与值不拆行；窄屏把窗口日期单独放一行。 */
+.cs-detail-coords {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  line-height: 1.5;
+}
+
+.cs-detail-coords > span {
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .cs-date-chip {
+    flex-basis: 100%;
+  }
+}
+
+/* B06 正文级信息不小于 11px，行高收紧为 1.4–1.6，形成稳定层级。 */
+.cs-detail-summary {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b3ccd6;
+}
+
+.cs-tile-sub,
+.cs-compass-dir,
+.cs-blueprint-summary-hint,
+.cs-diag-tag,
+.cs-gear-tip,
+.cs-summary-hint,
+.cs-hero-kicker {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.cs-mini-metric-head,
+.cs-pressure-evidence-label,
+.cs-pressure-evidence small,
+.cs-gap-meta,
+.cs-cloud-stats-inline,
+.cs-cloud-base-label,
+.cs-date-chip {
+  line-height: 1.4;
+}
+
+.cs-mini-label {
+  white-space: nowrap;
+}
+
+/* B06 低频提示文字对比度补齐：原 #637f8e 在面板上约 4.33:1。 */
+.cs-gear-tip {
+  color: #8aa5b2;
+}
+
+.cs-tile-sub {
+  color: #8199a6;
+}
+
+/* B12 推荐门槛辅助文字提升一级并提高对比。 */
+.cloudsea-root .score-threshold-control small {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--cs-muted);
+}
+
+/* B13 落差虚线使用合法声明（原 background: dashed 非法，实际不显示）。 */
+.cs-diag-gap-line {
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(72, 181, 181, 0.4) 0 4px,
+    transparent 4px 8px
+  );
+}
+
+/* B09 尊重减弱动态偏好：移除位移/缩放/滑入，保留必要的旋转进度指示。 */
+@media (prefers-reduced-motion: reduce) {
+  .cloudsea-site-detail {
+    animation: none;
+  }
+
+  .cloudsea-card,
+  .cs-detail-close-btn,
+  .cs-mini-bar {
+    transition: none;
+  }
+
+  .cloudsea-card:hover,
+  .cs-detail-close-btn:hover {
+    transform: none;
+  }
+}
+
+/* STAR-20261217-01 · 有界加载、过期空态与地图空态说明 */
+.cloudsea-sidebar-header {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.cloudsea-sidebar-header span {
+  margin-left: auto;
+  text-align: right;
+}
+
+.cloudsea-load-progress {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--cs-muted);
+}
+
+.cloudsea-slow-load {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 12px;
+  line-height: 1.55;
+  max-width: 34ch;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.cloudsea-empty-refresh-hint {
+  margin: 12px auto 0;
+  max-width: 46ch;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--cs-muted);
+}
+
+.cloudsea-map-empty {
+  position: absolute;
+  z-index: 450;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(340px, 82%);
+  padding: 14px 18px;
+  border: 1px solid var(--cs-line-strong);
+  border-radius: 12px;
+  background: rgba(3, 14, 23, 0.84);
+  backdrop-filter: blur(10px);
+  color: var(--cs-muted);
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.55;
+  pointer-events: none;
+}
+
+.cloudsea-map-empty strong {
+  color: var(--cs-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloudsea-map-empty {
+    backdrop-filter: none;
+  }
+}

@@ -22,7 +22,7 @@ async function openTopicSettings(page: Page) {
 }
 
 for (const width of [375, 390, 768, 1024]) for (const multiplier of [1, 2]) {
-  test(`compact ${width} at ${multiplier * 100}% text fills the initial map and keeps peek above navigation`, async ({ page }, info) => {
+  test(`compact ${width} at ${multiplier * 100}% text fills the initial map and keeps navigation at the top and the peek sheet below the map`, async ({ page }, info) => {
     test.skip(info.project.name !== "mobile", "compact viewport matrix runs once, in mobile project");
     await page.setViewportSize({ width, height: 844 });
     await page.goto("/?lat=30.1755988&lng=118.899697&name=临安太子尖&model=gfs");
@@ -39,15 +39,16 @@ for (const width of [375, 390, 768, 1024]) for (const multiplier of [1, 2]) {
     await expect.poll(async () => {
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const [sheetBox, navBox] = await Promise.all([sheet.boundingBox(), nav.boundingBox()]);
-      if (!sheetBox || !navBox) return Infinity;
-      if (width < 960) return Math.abs(sheetBox.y + sheetBox.height - navBox.y);
+      if (!sheetBox || !navBox || Math.abs(navBox.y) > 1) return Infinity;
+      const viewportHeight = await page.evaluate(() => innerHeight);
+      if (width < 960) return Math.abs(sheetBox.y + sheetBox.height - viewportHeight);
       const strip = page.locator(".workspace-canvas .home-context-strip");
       if (!await strip.isVisible()) return Infinity;
       const stripBox = await strip.boundingBox();
       const stripMargin = await strip.evaluate(element => parseFloat(getComputedStyle(element).marginTop));
       return stripBox ? Math.max(
         Math.abs(sheetBox.y + sheetBox.height + stripMargin - stripBox.y),
-        Math.abs(stripBox.y + stripBox.height - navBox.y),
+        Math.abs(stripBox.y + stripBox.height - viewportHeight),
       ) : Infinity;
     }).toBeLessThanOrEqual(2);
     const [mapBox, sheetBox] = await Promise.all([map.boundingBox(), sheet.boundingBox()]);

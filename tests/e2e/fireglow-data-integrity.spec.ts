@@ -1,4 +1,5 @@
 import { expect, test } from "./offline-test.js";
+import { replyToColdTopicCache } from "./cold-topic-cache.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 
 function windowScore(score: number | null) {
@@ -101,6 +102,8 @@ test("does not render an HTTP 200 empty fireglow snapshot as a successful zero-p
 
   let calls = 0;
   await page.route("**/api/fireglow/snapshot**", async (route) => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     calls += 1;
     const date = new URL(route.request().url()).searchParams.get("date") ?? "2026-09-19";
     const score = calls === 1 ? null : 72;
@@ -166,6 +169,8 @@ test("three-day view labels a cold failed date as incomplete across map, ranking
   const requestedDates = new Set<string>();
   let missingDate: string | null = null;
   await page.route("**/api/fireglow/snapshot**", async (route) => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     const date = new URL(route.request().url()).searchParams.get("date") ?? "2026-09-23";
     requestedDates.add(date);
     if (date === missingDate) {
@@ -235,6 +240,8 @@ test("retains the selected-phase warning when another date in the range fails", 
   const requestedDates = new Set<string>();
   let missingDate: string | null = null;
   await page.route("**/api/fireglow/snapshot**", async (route) => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     const date = new URL(route.request().url()).searchParams.get("date") ?? "2026-09-23";
     requestedDates.add(date);
     if (date === missingDate) {
@@ -271,6 +278,8 @@ test("HTTP200 retained snapshot with Retry-After stays visible and stops later d
   const requestedDates: string[] = [];
   const sourceFetchedAt = new Date(Date.now() - 25 * 60_000).toISOString();
   await page.route("**/api/fireglow/snapshot**", async route => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     const date = new URL(route.request().url()).searchParams.get("date") ?? "";
     requestedDates.push(date);
     await route.fulfill({ status: 200, headers: { "Retry-After": "600" }, json: {
