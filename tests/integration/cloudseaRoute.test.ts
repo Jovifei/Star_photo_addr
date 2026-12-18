@@ -843,13 +843,46 @@ describe("GET /api/cloudsea/snapshot", () => {
     const { GET } = await import("@/app/api/cloudsea/snapshot/route");
     const first = await GET(request("date=2026-09-06&model=icon"));
     expect(first.headers.get("X-Cloudsea-Cache")).toBe("degraded");
-    expect((await first.json()).sites["cs-taizijian"].morning).toMatchObject({ score: null, peakScore: null, lowCloud: null });
+    const firstWindow = (await first.json()).sites["cs-taizijian"].morning;
+    expect(firstWindow).toMatchObject({ score: null, peakScore: null, lowCloud: null });
+    expect(firstWindow.summary).toBe("旧快照使用旧坐标，当前机位天气与评分待刷新。");
+    expect(firstWindow.summary).not.toContain("超过 6 小时");
     const firstCalls = fetchMock.mock.calls.length;
     vi.advanceTimersByTime(61_000);
     const second = await GET(request("date=2026-09-06&model=icon"));
     expect(fetchMock.mock.calls.length).toBeGreaterThan(firstCalls);
     expect(second.headers.get("X-Cloudsea-Cache")).toBe("fresh");
     expect((await second.json()).scoreVersion).toBe(cloudsea.CLOUD_SEA_SCORE_VERSION);
+  });
+
+  it("retires six-hour-old API scores while an old-coordinate summit keeps its own reason", async () => {
+    const fetchMock = successfulFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const cloudsea = await import("@/lib/cloudsea");
+    const build = cloudsea.buildCloudSeaSnapshot;
+    const ancient = new Date(Date.now() - 6 * 60 * 60_000 - 1).toISOString();
+    vi.spyOn(cloudsea, "buildCloudSeaSnapshot").mockImplementationOnce((...args) => {
+      const snapshot = build(...args);
+      const provenance = snapshot.provenance!;
+      const damaged = provenance.sourcesBySite["cs-damingshan"];
+      expect(damaged?.length).toBeGreaterThan(0);
+      return {
+        ...snapshot,
+        scoreVersion: "cloudsea-native-conservative-v3",
+        provenance: { version: 1, sourcesBySite: {
+          ...provenance.sourcesBySite,
+          "cs-damingshan": damaged.map(source => ({ ...source, sourceFetchedAt: ancient })),
+        } },
+      };
+    });
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const response = await GET(request("date=2026-09-06&model=icon"));
+    const body = await response.json();
+    expect(body.sites["cs-taizijian"].morning.summary).toBe("旧快照使用旧坐标，当前机位天气与评分待刷新。");
+    expect(body.sites["cs-taizijian"].morning.score).toBeNull();
+    expect(body.sites["cs-damingshan"].morning.summary).toBe("评分基于超过 6 小时前的原始采集，已退出显示；气象事实仅作历史参考。");
+    expect(body.sites["cs-damingshan"].morning.score).toBeNull();
+    expect(body.scoresExpired).toBe(true);
   });
 
   it("repairs a retained current-version legacy snapshot on the API and cache-only path", async () => {

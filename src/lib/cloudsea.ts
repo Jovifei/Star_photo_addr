@@ -319,11 +319,27 @@ function hasSurfaceWindow(window: CloudSeaWindowScore): boolean {
     isValidProviderValue("wind_speed_10m", window.windSpeed);
 }
 
+const OLD_COORDINATE_SUMMARY = "旧快照使用旧坐标，当前机位天气与评分待刷新。";
+
+/**
+ * Terminal state written by qualifyCloudSeaSnapshot for the six summits whose
+ * snapshots predate the coordinate correction. Its source provenance is
+ * deliberately empty, so age-based retirement must not reinterpret that as a
+ * six-hour-old acquisition and overwrite the more specific reason.
+ */
+function isOldCoordinateWindow(window: CloudSeaWindowScore): boolean {
+  return window.summary === OLD_COORDINATE_SUMMARY &&
+    window.score === null &&
+    window.peakScore === null &&
+    (window.coverage?.scoreableHours ?? 0) === 0;
+}
+
 /**
  * Six-hour score retirement. Freshness always comes from the original
  * acquisition time in provenance, never from snapshot generation, cache writes
  * or a page reload. After six hours every score leaves the display ("—" and out
  * of the fresh ranking) while non-score weather facts stay visible as history.
+ * Windows already retired for old coordinates keep their own reason.
  */
 export function withholdExpiredCloudSeaScores(
   snapshot: CloudSeaSnapshot,
@@ -343,16 +359,26 @@ export function withholdExpiredCloudSeaScores(
     probabilityLabel: null,
     summary: "评分基于超过 6 小时前的原始采集，已退出显示；气象事实仅作历史参考。",
   });
+  let retired = false;
+  const retire = (window: CloudSeaWindowScore): CloudSeaWindowScore => {
+    if (isOldCoordinateWindow(window)) return window;
+    retired = true;
+    return expire(window);
+  };
+  const sites = Object.fromEntries(Object.entries(snapshot.sites).map(([id, windows]) => [id, {
+    morning: retire(windows.morning),
+    evening: retire(windows.evening),
+  }]));
+  // A snapshot holding only old-coordinate windows has nothing left to retire;
+  // keep the qualified reason instead of claiming a six-hour age we cannot know.
+  if (!retired) return snapshot;
   return {
     ...snapshot,
     stale: true,
     scoresExpired: true,
     refreshError: [snapshot.refreshError, "原始采集超过 6 小时，评分已退出显示"]
       .filter(Boolean).join("；"),
-    sites: Object.fromEntries(Object.entries(snapshot.sites).map(([id, windows]) => [id, {
-      morning: expire(windows.morning),
-      evening: expire(windows.evening),
-    }])),
+    sites,
   };
 }
 
@@ -373,7 +399,7 @@ export function qualifyCloudSeaSnapshot(snapshot: CloudSeaSnapshot): CloudSeaSna
   const clearOldSite = (window: CloudSeaWindowScore): CloudSeaWindowScore => ({
     ...CLOUD_SEA_EMPTY_WINDOW,
     coverage: window.coverage ? { ...window.coverage, surfaceValidHours: 0, scoreableHours: 0, pressureHours: 0 } : CLOUD_SEA_EMPTY_WINDOW.coverage,
-    summary: "旧快照使用旧坐标，当前机位天气与评分待刷新。",
+    summary: OLD_COORDINATE_SUMMARY,
   });
   const sites = Object.fromEntries(Object.entries(snapshot.sites).map(([id, windows]) => [id, {
     morning: RELOCATED_CLOUD_SEA_SITE_IDS.has(id) ? clearOldSite(windows.morning) : withhold(windows.morning),
