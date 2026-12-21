@@ -1,4 +1,5 @@
 import { expect, test } from "./offline-test.js";
+import { replyToColdTopicCache } from "./cold-topic-cache.js";
 import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 
 function windowScore(score: number | null) {
@@ -105,6 +106,8 @@ test("Fireglow 当前日期完全失败时不继承旧日期的降级提示", as
   test.skip(testInfo.project.name !== "desktop", "日期失败优先级在桌面验证一次");
   let initialDate: string | null = null;
   await page.route("**/api/fireglow/snapshot**", async (route) => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     const date = new URL(route.request().url()).searchParams.get("date") ?? "2026-09-29";
     initialDate ??= date;
     const usable = date === initialDate;
@@ -133,6 +136,8 @@ test("Fireglow HTTP 200 空快照在移动 peek 中明确不可用", async ({ pa
   test.skip(testInfo.project.name !== "mobile", "移动空快照 peek 在移动 Chromium 验证一次");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("**/api/fireglow/snapshot**", async (route) => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     const date = new URL(route.request().url()).searchParams.get("date") ?? "2026-09-29";
     await route.fulfill({
       status: 200,

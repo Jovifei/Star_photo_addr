@@ -71,12 +71,12 @@ for (const multiplier of [1, 2]) test(`${multiplier * 100}% measured text keeps 
     const brand = header.querySelector<HTMLElement>(".app-header-brand")!.getBoundingClientRect();
     const controls = header.querySelector<HTMLElement>(".app-header-controls")!.getBoundingClientRect();
     const navBox = nav.getBoundingClientRect();
-    return { brandOverlapsNav: brand.right - navBox.left, navOverlapsControls: navBox.right - controls.left, navHeight: nav.getBoundingClientRect().height, navBottom: nav.getBoundingClientRect().bottom, reservedBottom: parseFloat(getComputedStyle(shell).paddingBottom), headerBottom: header.getBoundingClientRect().bottom, commandTop: command.getBoundingClientRect().top, overflow: document.documentElement.scrollWidth - innerWidth };
+    return { brandOverlapsNav: brand.right - navBox.left, navOverlapsControls: navBox.right - controls.left, navHeight: nav.getBoundingClientRect().height, navTop: navBox.top, reservedTop: parseFloat(getComputedStyle(shell).paddingTop), headerBottom: header.getBoundingClientRect().bottom, commandTop: command.getBoundingClientRect().top, overflow: document.documentElement.scrollWidth - innerWidth };
   });
   expect(geometry.overflow).toBeLessThanOrEqual(1);
   if (mobile) {
-    expect(geometry.navBottom).toBeLessThanOrEqual(812.5);
-    expect(geometry.reservedBottom).toBeGreaterThanOrEqual(geometry.navHeight - 0.5);
+    expect(Math.abs(geometry.navTop)).toBeLessThanOrEqual(1);
+    expect(geometry.reservedTop).toBeGreaterThanOrEqual(geometry.navHeight - 0.5);
   } else {
     expect(geometry.headerBottom).toBeLessThanOrEqual(geometry.commandTop + 0.5);
     expect(geometry.brandOverlapsNav).toBeLessThanOrEqual(0.5);

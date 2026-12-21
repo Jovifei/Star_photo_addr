@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "./offline-test.js";
+import { replyToColdTopicCache } from "./cold-topic-cache.js";
 import { readFileSync } from "node:fs";
 import {
   installGeocodingMock,
@@ -224,6 +225,8 @@ test("FireGlow dawn UI labels the selected calendar day and each date in the thr
   const requestedDates = new Set<string>();
   const dailyScores = [84, 65, 42];
   await page.route("**/api/fireglow/snapshot**", async (route) => {
+    const cached = replyToColdTopicCache(route);
+    if (cached) return cached;
     const date = new URL(route.request().url()).searchParams.get("date");
     if (!date) throw new Error("FireGlow request did not include its calendar date");
     requestedDates.add(date);

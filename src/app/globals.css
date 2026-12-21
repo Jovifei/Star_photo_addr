@@ -482,7 +482,7 @@
   text-align: center;
   transition: opacity 0.6s ease;
 }
-.map-setup.hidden {
+.map-setup[aria-hidden="true"] {
   opacity: 0;
   pointer-events: none;
 }
@@ -1905,6 +1905,9 @@
    without baking a commercial provider key into client code. Configured custom
    basemaps are not filtered. */
 .leaflet-tile.base-map-tile--darkened,
+/* Leaflet puts GridLayer's className on the .leaflet-layer container, not on
+   each tile; without this selector the default OSM basemap stays bright. */
+.leaflet-layer.base-map-tile--darkened .leaflet-tile,
 .basemap-preview .base-map-tile--darkened {
   filter: invert(1) hue-rotate(180deg) saturate(0.38) brightness(0.68) contrast(1.16);
 }

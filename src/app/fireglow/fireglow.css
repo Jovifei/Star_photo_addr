@@ -1306,3 +1306,120 @@
 .fireglow-reference-details .fireglow-footnote {
   margin: 10px 0 0;
 }
+
+.fireglow-outlook-strip {
+  flex: none;
+  min-width: 0;
+  padding: 8px 12px 2px;
+}
+
+.fireglow-outlook {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg-text);
+}
+
+.fireglow-outlook-head,
+.fireglow-outlook-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  overflow-wrap: anywhere;
+}
+
+.fireglow-outlook-head { justify-content: space-between; font-size: 14px; }
+
+.fireglow-outlook :is(small, p, label),
+.fireglow-outlook-head span {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.fireglow-outlook-days,
+.fireglow-outlook-selectors {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.fireglow-outlook :is(button, select) {
+  min-height: 44px;
+  min-width: 0;
+  padding: 3px 6px;
+  text-align: start;
+  color: inherit;
+  background: rgba(4, 16, 24, .85);
+  border: 1px solid var(--fg-line);
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.fireglow-outlook :is(button, select):focus-visible {
+  outline: 2px solid #e8967c;
+  outline-offset: -2px;
+}
+
+.fireglow-outlook button:is(:hover, [aria-pressed="true"]) { border-color: #e8967c; }
+.fireglow-outlook button:active { background: rgba(232, 150, 124, .18); }
+
+.fireglow-outlook .fireglow-outlook-day {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.fireglow-outlook-copy { display: grid; }
+.fireglow-outlook-metrics { color: #f0b49d; font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.fireglow-outlook-comparison {
+  min-width: 0;
+  border-top: 1px solid var(--fg-line);
+  padding-top: 5px;
+}
+
+.fireglow-outlook-selectors { margin: 3px 0; }
+.fireglow-outlook-selectors select { width: 100%; }
+
+.fireglow-outlook-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.fireglow-outlook-table :is(th, td) {
+  padding: 2px 4px;
+  border-bottom: 1px solid var(--fg-line);
+  text-align: start;
+}
+
+.fireglow-outlook-table th:first-child { width: 24%; }
+.fireglow-outlook-table td > span { color: var(--fg-muted); }
+.fireglow-outlook-table td button { width: 100%; }
+.fireglow-outlook-empty { margin: 3px 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .fireglow-outlook button { transition: background-color 150ms ease-out, border-color 150ms ease-out; }
+}
+
+@media (min-width: 1200px) {
+  .fireglow-outlook {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .fireglow-outlook > .fireglow-outlook-head { grid-area: 1 / 1; }
+  .fireglow-outlook-days { grid-area: 2 / 1; }
+  .fireglow-outlook-comparison {
+    grid-area: 1 / 2 / 3;
+    border-top: 0;
+    border-inline-start: 1px solid var(--fg-line);
+    padding: 0 0 0 8px;
+  }
+}

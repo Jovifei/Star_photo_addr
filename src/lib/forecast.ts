@@ -1,8 +1,14 @@
 import { normalizeEpochHours } from "./absoluteForecastTime";
 import { PROVIDER_VALIDATION_VERSION, validateProviderHourlyFields } from "./providerWeatherIntegrity";
 // Server-only Open-Meteo forecast proxy logic.
-import fs from "node:fs";
-import path from "node:path";
+import { OpenMeteoRateLimitError, requestOpenMeteo } from "./openMeteoQuota";
+export {
+  OpenMeteoRateLimitError,
+  currentOpenMeteoRateLimit,
+  noteOpenMeteoRateLimit,
+  openMeteoRateLimitHeaders,
+  withOpenMeteoProviderSlot,
+} from "./openMeteoQuota";
 import { maxForecastDaysForModel } from "./forecastModelPolicy";
 export { FORECAST_MODEL_MAX_DAYS, maxForecastDaysForModel } from "./forecastModelPolicy";
 
@@ -190,126 +196,6 @@ export function validateRawForecast(
   validateProviderHourlyFields(item.hourly, item.hourly_units);
 }
 
-const OPEN_METEO_MAX_CONCURRENCY = 2;
-let openMeteoActive = 0;
-let openMeteoCooldownUntil = 0;
-let openMeteoDailyLimit = false;
-const openMeteoQueue: Array<{
-  run: () => Promise<unknown>;
-  resolve: (value: unknown) => void;
-  reject: (error: unknown) => void;
-}> = [];
-
-const quotaFile = process.env.OBSERVING_SNAPSHOT_DIR
-  ? path.join(process.env.OBSERVING_SNAPSHOT_DIR, "weather-quota-cooldown-v1.json") : null;
-const quotaDiskEnabled = Boolean(quotaFile) && (process.env.NODE_ENV !== "test" || process.env.FINDER_ENABLE_DISK_CACHE === "1");
-if (quotaDiskEnabled) {
-  try {
-    const value = JSON.parse(fs.readFileSync(quotaFile!, "utf8"));
-    const remaining = value.until - Date.now();
-    if (value.version === 1 && value.dailyLimit === true && Number.isFinite(remaining) && remaining > 0 && remaining <= 24 * 60 * 60_000) {
-      openMeteoCooldownUntil = value.until;
-      openMeteoDailyLimit = true;
-    }
-  } catch { /* Invalid or expired quota markers never block a request. */ }
-}
-
-export class OpenMeteoRateLimitError extends Error {
-  constructor(readonly retryAfterMs: number, readonly dailyLimit = false) {
-    super(`天气上游${dailyLimit ? "每日额度已用尽" : "限流冷却中"}，请 ${Math.ceil(retryAfterMs / 1000)} 秒后重试`);
-    this.name = "OpenMeteoRateLimitError";
-  }
-}
-
-export function currentOpenMeteoRateLimit(): OpenMeteoRateLimitError | null {
-  const remaining = openMeteoCooldownUntil - Date.now();
-  return remaining > 0 ? new OpenMeteoRateLimitError(remaining, openMeteoDailyLimit) : null;
-}
-
-export function openMeteoRateLimitHeaders(
-  minimumRetryAfterSeconds: number | null = null,
-): Record<string, string> {
-  const limit = currentOpenMeteoRateLimit();
-  const providerRetryAfterSeconds = limit
-    ? Math.ceil(limit.retryAfterMs / 1000)
-    : 0;
-  const localRetryAfterSeconds =
-    typeof minimumRetryAfterSeconds === "number" &&
-    Number.isFinite(minimumRetryAfterSeconds)
-      ? Math.max(0, Math.ceil(minimumRetryAfterSeconds))
-      : 0;
-  const retryAfterSeconds = Math.max(
-    providerRetryAfterSeconds,
-    localRetryAfterSeconds,
-  );
-  return {
-    ...(retryAfterSeconds > 0
-      ? { "Retry-After": String(retryAfterSeconds) }
-      : {}),
-    ...(limit
-      ? {
-          "X-Weather-Limit": limit.dailyLimit ? "daily" : "temporary",
-        }
-      : {}),
-  };
-}
-
-function openMeteoRetryAfterMs(value: string | null): number {
-  if (!value) return 30_000;
-  const seconds = Number(value);
-  if (Number.isFinite(seconds)) return Math.min(24 * 60 * 60_000, Math.max(1_000, seconds * 1_000));
-  const date = Date.parse(value);
-  return Number.isFinite(date) ? Math.min(24 * 60 * 60_000, Math.max(1_000, date - Date.now())) : 30_000;
-}
-
-function drainOpenMeteoQueue(): void {
-  while (openMeteoActive < OPEN_METEO_MAX_CONCURRENCY && openMeteoQueue.length) {
-    const task = openMeteoQueue.shift()!;
-    const remaining = openMeteoCooldownUntil - Date.now();
-    if (remaining > 0) {
-      task.reject(new OpenMeteoRateLimitError(remaining, openMeteoDailyLimit));
-      continue;
-    }
-    openMeteoActive += 1;
-    void task.run().then(task.resolve, task.reject).finally(() => {
-      openMeteoActive -= 1;
-      drainOpenMeteoQueue();
-    });
-  }
-}
-
-export function withOpenMeteoProviderSlot<T>(run: () => Promise<T>): Promise<T> {
-  const remaining = openMeteoCooldownUntil - Date.now();
-  if (remaining > 0) return Promise.reject(new OpenMeteoRateLimitError(remaining, openMeteoDailyLimit));
-  return new Promise<T>((resolve, reject) => {
-    openMeteoQueue.push({ run, resolve: resolve as (value: unknown) => void, reject });
-    drainOpenMeteoQueue();
-  });
-}
-
-export function noteOpenMeteoRateLimit(retryAfter: string | null, reason = ""): OpenMeteoRateLimitError {
-  const dailyLimit = /daily.*limit|daily.*exceeded/i.test(reason);
-  // Without an explicit reset timestamp, wait a full quota window rather than
-  // repeatedly retrying an exhausted daily allowance every thirty seconds.
-  const seconds = retryAfter?.trim() ? Number(retryAfter) : NaN;
-  const resetDelay = Number.isFinite(seconds) ? seconds * 1000
-    : retryAfter ? Date.parse(retryAfter) - Date.now() : NaN;
-  const dailyDelay = Number.isFinite(resetDelay) && resetDelay > 0
-    ? Math.min(24 * 60 * 60_000, Math.max(1000, resetDelay)) : 24 * 60 * 60_000;
-  const delay = dailyLimit ? dailyDelay : openMeteoRetryAfterMs(retryAfter);
-  if (Date.now() + delay >= openMeteoCooldownUntil) openMeteoDailyLimit = dailyLimit;
-  openMeteoCooldownUntil = Math.max(openMeteoCooldownUntil, Date.now() + delay);
-  if (quotaDiskEnabled && openMeteoDailyLimit) {
-    try {
-      fs.mkdirSync(path.dirname(quotaFile!), { recursive: true });
-      const temporary = `${quotaFile}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify({ version: 1, until: openMeteoCooldownUntil, dailyLimit: true }));
-      fs.renameSync(temporary, quotaFile!);
-    } catch { /* Persistence is optional. */ }
-  }
-  return new OpenMeteoRateLimitError(openMeteoCooldownUntil - Date.now(), openMeteoDailyLimit);
-}
-
 function distanceKm(
   latitudeA: number,
   longitudeA: number,
@@ -327,18 +213,11 @@ function distanceKm(
   return 2 * 6_371 * Math.asin(Math.sqrt(a));
 }
 
-async function providerError(response: Response): Promise<Error> {
-  const body = (await response.json().catch(() => null)) as
-    | { reason?: string }
-    | null;
-  const detail = body?.reason?.trim();
-  if (detail) {
-    console.warn(
-      `[forecast] Open-Meteo HTTP ${response.status}: ${detail.slice(0, 180)}`,
-    );
-  }
-  if (response.status === 429) return noteOpenMeteoRateLimit(response.headers.get("Retry-After"), detail ?? "");
-  return new Error(`天气接口返回 HTTP ${response.status}`);
+function providerError(status: number, data: unknown): Error {
+  const reason = (data as { reason?: unknown } | null)?.reason;
+  const detail = typeof reason === "string" ? reason.trim() : "";
+  if (detail) console.warn("[forecast] Open-Meteo HTTP " + status + ": " + detail.slice(0, 180));
+  return new Error("天气接口返回 HTTP " + status);
 }
 
 async function requestJson(
@@ -348,25 +227,20 @@ async function requestJson(
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const response = await withOpenMeteoProviderSlot(() => fetch(url, {
+      const response = await requestOpenMeteo(url, {
         signal,
         cache: "no-store",
         headers: { Accept: "application/json" },
-      }));
+      }, attempt + 1);
       if (response.ok) {
-        const data = (await response.json()) as
+        const data = response.data as
           | RawForecastResponse
           | RawForecastResponse[];
         const forecasts = Array.isArray(data) ? data : [data];
         forecasts.forEach(validateRawForecast);
         return data;
       }
-      lastError = await providerError(response);
-      if (response.status === 429) {
-        // Do not immediately retry a rate-limited request; the route-level
-        // coordinator exposes Retry-After/cooldown to the caller instead.
-        break;
-      }
+      lastError = providerError(response.status, response.data);
       if (response.status < 500) break;
     } catch (error) {
       if (signal?.aborted) throw error;

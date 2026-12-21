@@ -1,4 +1,4 @@
-import { OpenMeteoRateLimitError, withOpenMeteoProviderSlot, noteOpenMeteoRateLimit, currentOpenMeteoRateLimit } from "./forecast";
+import { OpenMeteoRateLimitError, currentOpenMeteoRateLimit, requestOpenMeteo } from "./openMeteoQuota";
 import { hasUsablePressureProfile } from "./pressureIntegrity";
 export {
   pressureProfileAt,
@@ -78,6 +78,7 @@ export interface PressureForecastBatchResult {
   errors: Record<string, string>;
   surface?: Record<string, RawSiteHourly>;
   surfaceErrors?: Record<string, string>;
+  surfaceLimit?: OpenMeteoRateLimitError;
 }
 
 const CLOUD_SEA_SURFACE_FIELDS = ["cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "relative_humidity_2m", "wind_speed_10m", "precipitation"] as const;
@@ -163,16 +164,9 @@ export function buildPressureForecastBatchUrl(
   return `${OPEN_METEO_FORECAST_URL}?${params.toString()}`;
 }
 
-async function providerError(response: Response): Promise<Error> {
-  const body = (await response.json().catch(() => null)) as
-    | { reason?: string }
-    | null;
-  if (response.status === 429) return noteOpenMeteoRateLimit(response.headers.get("Retry-After"), body?.reason ?? "");
-  return new Error(
-    body?.reason
-      ? `气压接口返回 ${response.status}：${body.reason}`
-      : `气压接口返回 ${response.status}`,
-  );
+function providerError(status: number, data: unknown): Error {
+  const reason = (data as { reason?: unknown } | null)?.reason;
+  return new Error(typeof reason === "string" ? ("气压接口返回 " + status + "：" + reason) : ("气压接口返回 " + status));
 }
 
 function waitForPressureRetry(ms: number, signal?: AbortSignal): Promise<void> {
@@ -234,17 +228,18 @@ async function requestPressureJson(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const request = pressureRequestSignal(signal);
     try {
-      const response = await withOpenMeteoProviderSlot(() => fetch(url, {
+      const response = await requestOpenMeteo(url, {
         signal: request.signal,
         cache: "no-store",
         headers: { Accept: "application/json" },
-      }));
-      if (response.ok) return await response.json();
-      lastError = await providerError(response);
-      if (lastError instanceof OpenMeteoRateLimitError) break;
-      if (response.status < 500 && response.status !== 429) break;
+      }, attempt + 1);
+      if (response.ok) return response.data;
+      lastError = providerError(response.status, response.data);
+      if (response.status < 500) break;
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (lastError && error instanceof OpenMeteoRateLimitError &&
+        (error.limitSource === "local-budget" || error.limitSource === "local-queue")) break;
       lastError = error;
       if (error instanceof OpenMeteoRateLimitError || currentOpenMeteoRateLimit()) break;
     } finally {
@@ -432,6 +427,51 @@ function cloudSeaSurface(entry: unknown, date: string, providerModel: string): R
     ...(Number.isFinite(entry.elevation) ? { sourceGrid: { providerModel, latitude: Number(entry.latitude), longitude: Number(entry.longitude), elevation: Number(entry.elevation) } } : {}) } as RawSiteHourly;
 }
 
+function pressureBatchRows(raw: unknown, expectedLocations: number): unknown[] {
+  const list = Array.isArray(raw) ? raw : [raw];
+  if (list.length !== expectedLocations) {
+    throw new Error("气压上游返回 " + list.length + " 个地点，与请求的 " + expectedLocations + " 个地点不匹配");
+  }
+  return list;
+}
+
+function parsePressureBatchSite(
+  entry: unknown,
+  location: PressureForecastLocation,
+  date: string,
+  model: ForecastModel,
+  nativeGrid: boolean,
+  providerModel: string,
+): PressureForecastResponse {
+  const parsed = parsePressureForecast(entry, location.id, model, nativeGrid);
+  // Legacy wall-clock profiles remain stale facts, never fresh evidence.
+  if (parsed.timeAxisVersion === "epoch-v1" && parsed.hourly.some(hour => !hour.time.startsWith(date + "T"))) {
+    throw new Error("气压绝对时间轴与目标日期不一致");
+  }
+  return {
+    ...parsed,
+    providerModel,
+    requestedLatitude: location.latitude,
+    requestedLongitude: location.longitude,
+  };
+}
+
+function missingCloudSeaSurface(surface: RawSiteHourly | undefined): boolean {
+  return !CLOUD_SEA_SURFACE_FIELDS.every(field =>
+    surface?.[field]?.some(value => typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+function buildGfsSurfaceBatchUrl(pressureUrl: string, pending: PressureForecastLocation[]): URL {
+  const surfaceUrl = new URL(pressureUrl);
+  surfaceUrl.searchParams.set("latitude", pending.map(location => location.latitude).join(","));
+  surfaceUrl.searchParams.set("longitude", pending.map(location => location.longitude).join(","));
+  surfaceUrl.searchParams.set("elevation", pending.map(() => "nan").join(","));
+  surfaceUrl.searchParams.set("models", "ncep_gfs013");
+  surfaceUrl.searchParams.set("hourly", CLOUD_SEA_SURFACE_FIELDS.join(","));
+  return surfaceUrl;
+}
+
 /**
  * Fetch one Open-Meteo multi-coordinate pressure request. The caller may pass
  * a bounded chunk of sites; malformed profiles are isolated per site, while a
@@ -445,36 +485,26 @@ export async function fetchPressureForecastBatch(
   cloudSea = false,
 ): Promise<PressureForecastBatchResult> {
   const url = buildPressureForecastBatchUrl(locations, date, model, cloudSea);
-  const raw = await requestPressureJson(url, signal);
-  const list = Array.isArray(raw) ? raw : [raw];
-  if (list.length !== locations.length) {
-    throw new Error(
-      `气压上游返回 ${list.length} 个地点，与请求的 ${locations.length} 个地点不匹配`,
-    );
-  }
+  const list = pressureBatchRows(await requestPressureJson(url, signal), locations.length);
+  const providerModel = new URL(url).searchParams.get("models") ?? "best_match";
 
   const data: Record<string, PressureForecastResponse> = {};
   const errors: Record<string, string> = {};
   const surface: Record<string, RawSiteHourly> = {};
   const surfaceErrors: Record<string, string> = {};
+  let surfaceLimit: OpenMeteoRateLimitError | undefined;
   locations.forEach((location, index) => {
     try {
       const entry = list[index];
       assertShanghaiPressureBatchIdentity(entry);
       if (cloudSea) {
-        try { surface[location.id] = cloudSeaSurface(entry, date, new URL(url).searchParams.get("models") ?? "best_match"); }
+        try { surface[location.id] = cloudSeaSurface(entry, date, providerModel); }
         catch (error) { surfaceErrors[location.id] = error instanceof Error ? error.message : "地面字段不可用"; }
       }
       // Seamless/best-match can combine grids per variable. Native elevation is
       // only pressure terrain for an explicitly selected single model domain.
       const singleGrid = cloudSea && (model === "gfs" || model === "icon");
-      const parsed = parsePressureForecast(entry, location.id, model, singleGrid);
-      // An epoch-v1 source must belong to the requested local calendar day.
-      // Legacy wall-clock profiles remain stale facts, never fresh evidence.
-      if (parsed.timeAxisVersion === "epoch-v1" && parsed.hourly.some(hour => !hour.time.startsWith(`${date}T`))) {
-        throw new Error("气压绝对时间轴与目标日期不一致");
-      }
-      data[location.id] = { ...parsed, providerModel: new URL(url).searchParams.get("models") ?? "best_match", requestedLatitude: location.latitude, requestedLongitude: location.longitude };
+      data[location.id] = parsePressureBatchSite(entry, location, date, model, singleGrid, providerModel);
     } catch (error) {
       errors[location.id] =
         error instanceof Error ? error.message : "气压剖面解析失败";
@@ -485,14 +515,9 @@ export async function fetchPressureForecastBatch(
   // Never reuse the surface grid's elevation to mask a pressure grid. Record
   // both domains and replace the whole surface bundle, not individual fields.
   if (cloudSea && model === "gfs") {
-    const pending = locations.filter(location => !CLOUD_SEA_SURFACE_FIELDS.every(field => surface[location.id]?.[field]?.some(value => typeof value === "number" && Number.isFinite(value))));
+    const pending = locations.filter(location => missingCloudSeaSurface(surface[location.id]));
     if (pending.length) {
-      const surfaceUrl = new URL(url);
-      surfaceUrl.searchParams.set("latitude", pending.map(location => location.latitude).join(","));
-      surfaceUrl.searchParams.set("longitude", pending.map(location => location.longitude).join(","));
-      surfaceUrl.searchParams.set("elevation", pending.map(() => "nan").join(","));
-      surfaceUrl.searchParams.set("models", "ncep_gfs013");
-      surfaceUrl.searchParams.set("hourly", CLOUD_SEA_SURFACE_FIELDS.join(","));
+      const surfaceUrl = buildGfsSurfaceBatchUrl(url, pending);
       try {
         const rawSurface = await requestPressureJson(surfaceUrl.toString(), signal);
         const entries = Array.isArray(rawSurface) ? rawSurface : [rawSurface];
@@ -502,6 +527,7 @@ export async function fetchPressureForecastBatch(
           catch (error) { surfaceErrors[location.id] = error instanceof Error ? error.message : "地面补取不可用"; }
         });
       } catch (error) {
+        if (error instanceof OpenMeteoRateLimitError) surfaceLimit = error;
         pending.forEach(location => { surfaceErrors[location.id] = error instanceof Error ? error.message : "地面来源补取失败"; });
       }
     }
@@ -510,7 +536,149 @@ export async function fetchPressureForecastBatch(
   if (Object.keys(data).length === 0 && Object.keys(surface).length === 0) {
     throw new Error(Object.values(errors)[0] ?? "气压剖面不可用");
   }
-  return { data, errors, ...(cloudSea ? { surface, surfaceErrors } : {}) };
+  return { data, errors, ...(cloudSea ? { surface, surfaceErrors, surfaceLimit } : {}) };
+}
+
+type CloudSeaDateBatch = PressureForecastBatchResult & {
+  surface: Record<string, RawSiteHourly>;
+  surfaceErrors: Record<string, string>;
+};
+
+function splitCloudSeaSiteByDate(entry: unknown, dates: readonly string[]): Map<string, unknown> {
+  assertShanghaiPressureBatchIdentity(entry);
+  if (!isRecord(entry) || !isRecord(entry.hourly)) throw new Error("云海来源缺少逐小时数据");
+  const hourly = entry.hourly;
+  const times = hourly.time;
+  if (!Array.isArray(times) ||
+      !times.every(time => typeof time === "number" && time % 3600 === 0)) {
+    throw new Error("云海来源缺少有效逐小时绝对时间轴");
+  }
+
+  const indexesByDate = new Map(dates.map(date => [date, [] as number[]]));
+  normalizeEpochHours(times, "Asia/Shanghai").forEach((clock, index) => {
+    const indexes = indexesByDate.get(clock.time.slice(0, 10));
+    if (!indexes || clock.utcOffsetSeconds !== 28800) {
+      throw new Error("云海来源包含请求范围外的日期");
+    }
+    indexes.push(index);
+  });
+
+  const days = new Map<string, unknown>();
+  for (const [date, indexes] of indexesByDate) {
+    if (!indexes.length) continue;
+    // A malformed full-range array must not become valid merely by slicing it.
+    const fields = Object.fromEntries(Object.entries(hourly).map(([field, values]) => {
+      if (!Array.isArray(values)) return [field, values];
+      return [field, values.length === times.length ? indexes.map(index => values[index]) : []];
+    }));
+    days.set(date, { ...entry, hourly: fields });
+  }
+  return days;
+}
+
+/** Evaluation entry point. Normal snapshot and pressure routes do not call it. */
+export async function fetchCloudSeaPressureBatchByDate(
+  locations: PressureForecastLocation[],
+  dates: readonly string[],
+  signal?: AbortSignal,
+): Promise<Record<string, PressureForecastBatchResult>> {
+  if (process.env.STARPHOTO_CLOUDSEA_RANGE_EXPERIMENT !== "1") {
+    throw new Error("云海日期范围实验未启用");
+  }
+  if (dates.length < 1 || dates.length > 3 || dates.some((date, index) =>
+    !validProductDate(date) || (index > 0 && Date.parse(date) - Date.parse(dates[index - 1]) !== 86_400_000)
+  )) throw new Error("云海日期范围必须包含 1–3 个连续日期");
+  if (locations.length > 18) throw new Error("云海日期范围每批最多请求 18 个地点");
+
+  const url = new URL(buildPressureForecastBatchUrl(locations, dates[0], "gfs", true));
+  url.searchParams.set("end_date", dates[dates.length - 1]);
+  const results: Record<string, CloudSeaDateBatch> = Object.fromEntries(dates.map(date =>
+    [date, { data: {}, errors: {}, surface: {}, surfaceErrors: {} }]
+  ));
+  const rows = pressureBatchRows(await requestPressureJson(url.toString(), signal), locations.length);
+
+  for (const [index, location] of locations.entries()) {
+    let days: Map<string, unknown>;
+    try {
+      days = splitCloudSeaSiteByDate(rows[index], dates);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "云海逐小时时间轴无效";
+      for (const date of dates) results[date].errors[location.id] = message;
+      continue;
+    }
+    for (const date of dates) {
+      const result = results[date];
+      const entry = days.get(date);
+      if (!entry) {
+        result.errors[location.id] = "云海来源缺少目标日期的气压数据";
+        continue;
+      }
+      try {
+        result.surface[location.id] = cloudSeaSurface(entry, date, "ncep_gfs025");
+      } catch (error) {
+        result.surfaceErrors[location.id] = error instanceof Error ? error.message : "地面字段不可用";
+      }
+      try {
+        result.data[location.id] = parsePressureBatchSite(entry, location, date, "gfs", true, "ncep_gfs025");
+      } catch (error) {
+        result.errors[location.id] = error instanceof Error ? error.message : "气压剖面解析失败";
+      }
+    }
+  }
+
+  const pendingByDate = dates.map(date => locations.filter(location =>
+    missingCloudSeaSurface(results[date].surface[location.id])
+  ));
+  const affectedDates = dates.filter((_, index) => pendingByDate[index].length > 0);
+  if (!affectedDates.length) return results;
+  const start = affectedDates[0];
+  const end = affectedDates[affectedDates.length - 1];
+  const fallbackDates = dates.slice(dates.indexOf(start), dates.indexOf(end) + 1);
+  const pendingIds = new Set(pendingByDate.flat().map(location => location.id));
+  const pending = locations.filter(location => pendingIds.has(location.id));
+  const surfaceUrl = buildGfsSurfaceBatchUrl(url.toString(), pending);
+  surfaceUrl.searchParams.set("start_date", start);
+  surfaceUrl.searchParams.set("end_date", end);
+
+  // Read the needed union once, but replace facts only for incomplete site/date pairs.
+  for (const [index, date] of dates.entries()) {
+    for (const { id } of pendingByDate[index]) {
+      results[date].surfaceErrors[id] ??= "云海地面来源补取失败";
+    }
+  }
+  try {
+    const raw = await requestPressureJson(surfaceUrl.toString(), signal);
+    const entries = Array.isArray(raw) ? raw : [raw];
+    if (entries.length !== pending.length) throw new Error("GFS 地面来源地点数量不一致");
+    for (const [index, location] of pending.entries()) {
+      let days: Map<string, unknown>;
+      try {
+        days = splitCloudSeaSiteByDate(entries[index], fallbackDates);
+      } catch {
+        continue;
+      }
+      for (const date of affectedDates) {
+        const result = results[date];
+        if (!missingCloudSeaSurface(result.surface[location.id])) continue;
+        try {
+          const surface = cloudSeaSurface(days.get(date), date, "ncep_gfs013");
+          if (missingCloudSeaSurface(surface)) continue;
+          result.surface[location.id] = surface;
+          delete result.surfaceErrors[location.id];
+        } catch { /* Keep the first source and its incomplete coverage for this date. */ }
+      }
+    }
+  } catch (error) {
+    // The shared limiter still applies even when another date has complete data.
+    for (const date of affectedDates) {
+      const result = results[date];
+      if (error instanceof OpenMeteoRateLimitError) result.surfaceLimit = error;
+      for (const { id } of pendingByDate[dates.indexOf(date)]) {
+        result.surfaceErrors[id] = error instanceof Error ? error.message : "云海地面来源补取失败";
+      }
+    }
+  }
+  return results;
 }
 
 export async function fetchPressureForecast(

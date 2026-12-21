@@ -13,12 +13,11 @@ import {
 import {
   applyOpenMeteoApiKey,
   maxForecastDaysForModel,
-  noteOpenMeteoRateLimit,
   OPEN_METEO_FORECAST_URL,
   OpenMeteoRateLimitError,
   openMeteoModelParameter,
-  withOpenMeteoProviderSlot,
 } from "./forecast";
+import { requestOpenMeteo } from "./openMeteoQuota";
 import type {
   FinderHourlyData,
   FinderLocation,
@@ -313,13 +312,12 @@ async function cachedRawBatch(
   const task = (async () => {
     // Shared requests must survive cancellation of their first consumer.
     const sharedSignal = AbortSignal.timeout(25_000);
-    const response = await withOpenMeteoProviderSlot(() => fetch(url, { signal: sharedSignal, headers: { Accept: "application/json" }, cache: "no-store" }));
+    const response = await requestOpenMeteo(url, { signal: sharedSignal, headers: { Accept: "application/json" }, cache: "no-store" });
     if (!response.ok) {
-      const body = await response.json().catch(() => null) as { reason?: string } | null;
-      if (response.status === 429) throw noteOpenMeteoRateLimit(response.headers.get("Retry-After"), body?.reason ?? "");
-      throw new Error(`Open-Meteo 返回 ${response.status}：${body?.reason ?? "天气请求失败"}`);
+      const body = response.data as { reason?: string } | null;
+      throw new Error("Open-Meteo 返回 " + response.status + "：" + (body?.reason ?? "天气请求失败"));
     }
-    const body: unknown = await response.json();
+    const body = response.data;
     const entry = { forecasts: Array.isArray(body) ? body : [body], fetchedAt: new Date().toISOString() } as RawBatchCache;
     // A provider may truncate the requested horizon. Such responses are still
     // validated by the caller for its requested dates, but never persisted.

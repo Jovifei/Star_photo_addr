@@ -160,7 +160,7 @@ test("云海日期控件显示日期，并实际请求后日与三日总览的�
     .click();
   await expect.poll(() => requestedDates).toContain(dates[2]);
   await expect.poll(() => requestCounts.get(dates[2]) ?? 0).toBeGreaterThanOrEqual(2);
-  await expect(page.locator(".cloudsea-sidebar-header")).toContainText(dateLabel(dates[2]));
+  await expect(page.locator(".cloudsea-sidebar-header")).toContainText("后日 · " + dateLabel(dates[2]));
 
   maxInFlight = 0;
   await page.getByRole("button", { name: /三日总览/ }).click();
