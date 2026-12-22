@@ -315,7 +315,7 @@ export default function CloudSeaSiteDetail({
                 ? "山顶层位仍待解析，暂不发布推荐"
                 : win.pressureStatus === "partial"
                   ? "当前窗口仍可使用已有真实时次"
-                  : "当前地点的 pressure 覆盖状态"}
+                  : "当前地点的压力层数据覆盖情况"}
             </small>
           </div>
         </section>

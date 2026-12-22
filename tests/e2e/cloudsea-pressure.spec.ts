@@ -113,6 +113,11 @@ test("cloudsea renders pressure-derived evidence and opens the evidence inspecto
   await expect(inspector).toContainText("1000–1250 m");
   await expect(inspector).toContainText("模式云顶上界 308m");
   await expect(inspector).not.toContainText("估算云顶层位");
+
+  const pressureEvidence = inspector.getByTestId("cloudsea-pressure-evidence");
+  await expect(pressureEvidence).toContainText("压力层时次齐备");
+  await expect(pressureEvidence).toContainText("当前地点的压力层数据覆盖情况");
+  await expect(pressureEvidence).not.toContainText("pressure 覆盖状态");
 });
 
 test("cloudsea labels partial ground-weather coverage as degraded", async ({ page }, testInfo) => {
