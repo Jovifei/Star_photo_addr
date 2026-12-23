@@ -563,3 +563,106 @@ test("restart reads the same active batch past the fresh window without promotin
     assert.ok(freshActivation.issues.some((issue) => issue.includes("30 分钟新鲜上限")), freshActivation.issues.join("\n"));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("two activations, restart and three failed fetches preserve both generations", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "two-batches-"));
+  const clock = () => new Date(NOW);
+  const activate = (_, batch, q) => writeActivePointer(root, { batch, dates: q.dates, activatedAt: clock().toISOString() });
+  function manager(options) {
+    return createManualPublicRefresh(root, "http://origin", activate, { clock, run: fakePipeline(options).run });
+  }
+  const run = async (refresh) => waitForJob(refresh, post(refresh).body.id);
+  try {
+    const manager1 = manager({});
+    const a = await run(manager1);
+    const b = await run(manager1);
+    assert.equal(a.state, "ready");
+    assert.equal(b.state, "ready");
+    const receipt = (id) => readFile(path.join(root, id, "state", "receipt.json"), "utf8");
+    const original = await receipt(a.id);
+    const restarted = manager({ failFetch: true });
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await run(restarted)).state, "error");
+      assert.equal((await readActivePointer(root)).batch, b.id);
+      assert.equal(await receipt(a.id), original);
+    }
+    const pointer = await readActivePointer(root);
+    assert.equal(pointer.previous.batch, a.id);
+    const c = await run(manager({}));
+    assert.equal(c.state, "ready");
+    assert.equal((await readActivePointer(root)).previous.batch, b.id);
+    console.log("retention", { a: a.id, b: b.id, c: c.id, failures: 4, ...c.retention });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("restart and explicit rollback verify the catalogue, score, age, target dates and immutable bytes", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "rollback-"));
+  try {
+    const a = batchId(11), b = batchId(12);
+    const dir = await writeBatch(root, a);
+    await writeActivePointer(root, { batch: a, dates: DATES });
+    await writeBatch(root, b);
+    await writeActivePointer(root, { batch: b, dates: DATES });
+    const validate = (options) => validateActivePointer({ refreshRoot: root, now: NOW, ...options });
+    assert.equal((await validate({ now: NOW + 6 * 3600_000 })).valid, false);
+    assert.equal((await validate({ now: NOW + 24 * 3600_000 })).valid, false);
+    assert.equal((await validate({ scoreVersion: "wrong" })).valid, false);
+    assert.equal((await validate({ expectedCatalogue: CATALOGUE.slice(1) })).valid, false);
+    const previous = await validate({ previous: true });
+    assert.equal(previous.valid, true);
+    assert.equal(previous.pointer.batch, a);
+    const file = path.join(dir, "state", "receipt.json");
+    const original = await readFile(file, "utf8");
+    await writeFile(file, original + " ");
+    assert.equal((await validate({ previous: true })).valid, false);
+    assert.equal((await readActivePointer(root)).batch, b);
+    await writeFile(file, original);
+    await writeActivePointer(root, previous.pointer);
+    assert.equal((await validate()).pointer.batch, a);
+    assert.equal((await validate({ previous: true })).pointer.batch, b);
+    const pointer = path.join(root, "active.json");
+    for (const invalid of ['{', '{"batch":"../invalid"}', JSON.stringify({ batch: a, previous: { batch: "../" } })]) {
+      await writeFile(pointer, invalid);
+      await assert.rejects(validate());
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("refuses a fifth writer when both generations and two readers are protected", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "busy-"));
+  try {
+    const ids = [1, 2, 3, 4].map(batchId);
+    for (const batch of ids) await writeBatch(root, batch);
+    for (const batch of ids.slice(2)) await writeActivePointer(root, { batch, dates: DATES });
+    const pipeline = fakePipeline({});
+    const refresh = createManualPublicRefresh(root, "http://origin", assert.fail, {
+      run: pipeline.run, clock: () => new Date(NOW), readers: () => ids.slice(0, 2),
+    });
+    const job = await waitForJob(refresh, post(refresh).body.id);
+    assert.equal(job.state, "error");
+    assert.match(job.error, /容量/);
+    assert.equal(pipeline.runs.length, 0);
+    for (const id of ids) await readFile(path.join(root, id, "catalogue.json"));
+    assert.equal((await readActivePointer(root)).batch, ids[3]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a failed backend handover cannot publish or displace the live batch", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "handover-"));
+  try {
+    const batch = batchId(55);
+    await writeBatch(root, batch);
+    await writeActivePointer(root, { batch, dates: DATES });
+    const original = (await readActivePointer(root)).text;
+    const refresh = createManualPublicRefresh(root, "http://origin", async () => {
+      throw new Error("standby failed");
+    }, { run: fakePipeline({}).run, clock: () => new Date(NOW) });
+    assert.equal((await waitForJob(refresh, post(refresh).body.id)).state, "error");
+    assert.equal((await readActivePointer(root)).text, original);
+    const seed = path.join(root, batch, "state");
+    const check = () => qualifyBatchDirectory({ batchDir: seed, stateDir: seed, catalogue: CATALOGUE, dates: DATES, now: NOW });
+    assert.equal((await check()).qualified, true);
+    await writeFile(path.join(seed, "receipt.json"), "{");
+    assert.equal((await check()).qualified, false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

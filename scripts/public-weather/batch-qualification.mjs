@@ -21,6 +21,7 @@ export const PUBLIC_BATCH_LIMITS = Object.freeze({
 });
 
 export const PUBLIC_BATCH_RETENTION = Object.freeze({
+  maxAgeMs: 6 * 60 * 60_000,
   maxDirectories: 4,
   maxTotalBytes: 64 * 1024 * 1024,
 });
@@ -351,12 +352,12 @@ function inspectReceipt(receipt, { dates, catalogue, now, freshMs }) {
  * whole. Any single failure keeps the active pointer unchanged.
  */
 export async function qualifyBatchDirectory({
-  batchDir, dates, catalogue, now = Date.now(), freshMs = PUBLIC_BATCH_LIMITS.freshMs,
+  batchDir, stateDir = path.join(batchDir, "state"), dates, catalogue, now = Date.now(), freshMs = PUBLIC_BATCH_LIMITS.freshMs,
 }) {
   const issues = [];
   let receipt;
   try {
-    receipt = JSON.parse(await readFile(path.join(batchDir, "state", "receipt.json"), "utf8"));
+    receipt = JSON.parse(await readFile(path.join(stateDir, "receipt.json"), "utf8"));
   } catch {
     return { qualified: false, issues: ["无法读取 state/receipt.json"], summary: null };
   }
@@ -371,7 +372,7 @@ export async function qualifyBatchDirectory({
     let snapshot;
     try {
       snapshot = JSON.parse(await readFile(
-        path.join(batchDir, "state", "cloudsea", `cloudsea-${date}-gfs.json`), "utf8"));
+        path.join(stateDir, "cloudsea", `cloudsea-${date}-gfs.json`), "utf8"));
     } catch {
       issues.push(`${date} 云海快照无法读取`);
       continue;
@@ -407,13 +408,36 @@ export function qualificationMessage(result) {
 
 async function directorySize(root) {
   let total = 0;
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const entries = await readdir(root, { withFileTypes: true });
   for (const entry of entries) {
     const target = path.join(root, entry.name);
+    if (entry.isSymbolicLink()) throw new Error("批次目录中不允许链接");
     if (entry.isDirectory()) total += await directorySize(target);
     else if (entry.isFile()) total += (await stat(target)).size;
   }
   return total;
+}
+
+// Only hash immutable input and snapshot files. Runtime logs are mutable.
+async function batchDigest(root, batch, dates) {
+  if (!isBatchId(batch) || !Array.isArray(dates) || dates.length !== 2 ||
+      dates.some(date => typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
+    throw new Error("无效的批次或日期");
+  }
+  const dir = path.join(root, batch);
+  if (!(await lstat(dir)).isDirectory()) throw new Error("无效的批次目录");
+  const hash = createHash("sha256");
+  const files = ["catalogue.json", "state/receipt.json", ...dates.flatMap(date => [
+    `state/cloudsea/cloudsea-${date}-gfs.json`, `state/observing/fireglow-source-v2-${date}-gfs.json`,
+  ])];
+  for (const name of files) {
+    const data = await readFile(path.join(dir, name)).catch(error => {
+      if (error.code === "ENOENT" && name.startsWith("state/observing/")) return null;
+      throw error;
+    });
+    if (data) hash.update(name).update(String(data.length)).update(data);
+  }
+  return hash.digest("hex");
 }
 
 export async function readActivePointer(refreshRoot) {
@@ -422,6 +446,9 @@ export async function readActivePointer(refreshRoot) {
     const text = await readFile(file, "utf8");
     const value = JSON.parse(text);
     if (!isBatchId(value?.batch)) throw new Error("active.json 批号无效");
+    if (value.previous != null && (!isBatchId(value.previous.batch) || value.previous.batch === value.batch)) {
+      throw new Error("active.json 上一批无效");
+    }
     return { ...value, file, text };
   } catch (error) {
     if (error?.code === "ENOENT") return null;
@@ -434,13 +461,17 @@ export async function readActivePointer(refreshRoot) {
  * preview must read back the batch and dates recorded in the pointer, never a
  * partially written or unqualified batch.
  */
-export async function validateActivePointer({ refreshRoot, now = Date.now(), freshMs = Number.POSITIVE_INFINITY }) {
-  const pointer = await readActivePointer(refreshRoot);
+export async function validateActivePointer({ refreshRoot, now = Date.now(), freshMs = PUBLIC_BATCH_RETENTION.maxAgeMs,
+  previous = false, expectedCatalogue, scoreVersion }) {
+  const active = await readActivePointer(refreshRoot);
+  const pointer = previous ? active?.previous : active;
+  if (previous && !pointer?.digest) throw new Error("没有可验证的上一合格批");
   if (!pointer) return { valid: true, pointer: null, qualification: null, issues: [] };
   const batchDir = path.join(refreshRoot, pointer.batch);
   let catalogue;
   let receiptDates;
   try {
+    if (!(await lstat(batchDir)).isDirectory()) throw new Error("无效的批次目录");
     const raw = JSON.parse(await readFile(path.join(batchDir, "catalogue.json"), "utf8"));
     catalogue = raw.cloudSea;
     const receipt = JSON.parse(await readFile(path.join(batchDir, "state", "receipt.json"), "utf8"));
@@ -449,8 +480,13 @@ export async function validateActivePointer({ refreshRoot, now = Date.now(), fre
     return { valid: false, pointer, qualification: null, issues: ["活动批目录或 catalogue.json/回执缺失"] };
   }
   const dates = Array.isArray(pointer.dates) ? pointer.dates : receiptDates;
-  const qualification = await qualifyBatchDirectory({ batchDir, dates, catalogue, now, freshMs });
+  if (!sameDates(dates, targetDates(new Date(now))) || !Array.isArray(catalogue)) {
+    return { valid: false, pointer, issues: ["活动批目录或上海目标日期不符"] };
+  }
+  const qualification = await qualifyBatchDirectory({ batchDir, dates, catalogue: expectedCatalogue ?? catalogue, now, freshMs });
   const issues = [...qualification.issues];
+  if (scoreVersion && qualification.receipt?.contract?.scoreVersion !== scoreVersion) issues.push("评分版本不符");
+  if (pointer.digest && pointer.digest !== await batchDigest(refreshRoot, pointer.batch, dates)) issues.push("批次摘要不符");
   if (Array.isArray(pointer.dates) && !sameDates(pointer.dates, qualification.receipt?.dates)) issues.push("active.json 日期与批次回执不符");
   return { valid: issues.length === 0, pointer, qualification, issues };
 }
@@ -459,10 +495,21 @@ export async function writeActivePointer(refreshRoot, body) {
   const file = path.join(refreshRoot, "active.json");
   const temporary = path.join(refreshRoot, `.active-${process.pid}-${Date.now()}.tmp`);
   const { writeFile, rename } = await import("node:fs/promises");
-  await writeFile(temporary, JSON.stringify(body), { flag: "wx" });
+  const old = await readActivePointer(refreshRoot);
+  const previous = old?.batch && old.batch !== body.batch
+    ? { batch: old.batch, dates: old.dates, activatedAt: old.activatedAt, digest: old.digest }
+    : old?.previous;
+  // Legacy single-generation pointers have no stored hash. Bind their
+  // original bytes on the first successful upgrade, never on a failed fetch.
+  if (previous && !previous.digest) {
+    previous.digest = await batchDigest(refreshRoot, previous.batch, previous.dates);
+  }
+  const digest = await batchDigest(refreshRoot, body.batch, body.dates);
+  const encoded = JSON.stringify({ ...body, digest, previous });
+  await writeFile(temporary, encoded, { flag: "wx" });
   await rename(temporary, file);
   const readBack = JSON.parse(await readFile(file, "utf8"));
-  if (readBack.batch !== body.batch || !sameDates(readBack.dates, body.dates)) {
+  if (JSON.stringify(readBack) !== encoded) {
     throw new Error("活动指针读回不一致");
   }
   return readBack;
@@ -489,7 +536,7 @@ export async function pruneBatchDirectories(refreshRoot, {
   keepBatchIds = [], maxDirectories = PUBLIC_BATCH_RETENTION.maxDirectories,
   maxTotalBytes = PUBLIC_BATCH_RETENTION.maxTotalBytes,
 } = {}) {
-  const entries = await readdir(refreshRoot, { withFileTypes: true }).catch(() => []);
+  const entries = await readdir(refreshRoot, { withFileTypes: true });
   const batches = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !isBatchId(entry.name)) continue;

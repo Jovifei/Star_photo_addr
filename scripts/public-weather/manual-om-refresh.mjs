@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
+  PUBLIC_BATCH_LIMITS,
+  PUBLIC_BATCH_RETENTION,
   isBatchId,
   pruneBatchDirectories,
   qualificationMessage,
@@ -36,19 +38,19 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
   const clock = typeof options.clock === "function" ? options.clock : () => new Date();
   const runCommand = typeof options.run === "function" ? options.run : run;
   let running = null;
-  let lastQualifiedBatch = isBatchId(options.initialBatch) ? options.initialBatch : null;
 
-  async function prune(keepBatchIds) {
-    try {
-      const pointer = await readActivePointer(root);
-      const keep = new Set(keepBatchIds.filter(isBatchId));
-      if (pointer?.batch) keep.add(pointer.batch);
-      if (lastQualifiedBatch) keep.add(lastQualifiedBatch);
-      return await pruneBatchDirectories(root, { keepBatchIds: [...keep] });
-    } catch (error) {
-      console.error("Public weather retention pruning failed", error.message);
-      return null;
+  async function prune(reserve = false) {
+    const pointer = await readActivePointer(root);
+    const keepBatchIds = [pointer?.batch, pointer?.previous?.batch, ...(options.readers?.() ?? [])].filter(isBatchId);
+    const result = await pruneBatchDirectories(root, {
+      keepBatchIds,
+      maxDirectories: PUBLIC_BATCH_RETENTION.maxDirectories - Number(reserve),
+      maxTotalBytes: PUBLIC_BATCH_RETENTION.maxTotalBytes - (reserve ? PUBLIC_BATCH_LIMITS.maxBatchBytes : 0),
+    });
+    if (result.retainedCount > result.limits.maxDirectories || result.retainedBytes > result.limits.maxTotalBytes) {
+      throw new Error("新批未启用：受保护批次占用超过容量预算");
     }
+    return result;
   }
 
   async function capture(job) {
@@ -57,6 +59,7 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
     const weatherFile = resolve(folder, "weather.json");
     const state = resolve(folder, "state");
     const signal = controller.signal;
+    await prune(true);
     await mkdir(folder);
     job.stage = "catalogue";
     await runCommand(process.execPath, [script("adapter.mjs"), "catalogue", catalogueFile], resolve(folder, "catalogue.log"), signal);
@@ -86,8 +89,6 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
     if (!sameDates(job.dates, targetDates(clock()))) {
       throw new Error("公开气象批次跨上海午夜，已放弃启用");
     }
-    const previous = await readActivePointer(root).catch(() => null);
-    const previousBatch = previous?.batch ?? null;
     job.stage = "activating";
     await activate(state, job.id, { ...qualification, batchId: job.id, dates: [...job.dates] });
     const pointer = await readActivePointer(root);
@@ -95,8 +96,12 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
       throw new Error("活动指针读回批号或日期不一致");
     }
     job.activatedAt = pointer.activatedAt ?? clock().toISOString();
-    job.retention = await prune([job.id, previousBatch]);
-    lastQualifiedBatch = job.id;
+    // Space was reserved before capture. Do not report a committed swap as a
+    // failed refresh if the post-commit directory inspection fails.
+    job.retention = await prune().catch(error => {
+      console.error("Public weather retention check failed", error.message);
+      return { warning: "新批已启用，目录容量待复核" };
+    });
     job.state = "ready";
     job.stage = "ready";
   }
@@ -123,7 +128,8 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
       running = job;
       jobs.set(job.id, job);
       if (jobs.size > 8) jobs.delete(jobs.keys().next().value);
-      void capture(job).catch((error) => {
+      void capture(job).catch(async (error) => {
+        await prune().catch(e => console.error("Public weather retention pruning failed", e.message));
         const message = error instanceof Error ? error.message : String(error);
         console.error("Public weather refresh failed", job.id, message);
         job.state = "error";
@@ -132,7 +138,6 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
           ? message
           : "公开气象更新失败，已保留现有批次。";
         job.failedAt = clock().toISOString();
-        void prune([job.id]);
       }).finally(() => { running = null; });
     }
     send(202, running);
