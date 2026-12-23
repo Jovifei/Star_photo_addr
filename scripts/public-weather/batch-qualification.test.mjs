@@ -6,6 +6,8 @@ import path from "node:path";
 import {
   PUBLIC_BATCH_LIMITS,
   catalogueHash,
+  inspectFireglowScope,
+  validateFireglowTrial,
   pruneBatchDirectories,
   qualifyBatchDirectory,
   readActivePointer,
@@ -665,4 +667,28 @@ test("a failed backend handover cannot publish or displace the live batch", asyn
     await writeFile(path.join(seed, "receipt.json"), "{");
     assert.equal((await check()).qualified, false);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("regional rows and catalogue placeholders are not evidence of full Fireglow coverage", () => {
+  const fireglow = Object.fromEntries(CATALOGUE.map(site => [site.id, site]));
+  const batch = { fireglow, fireglowScope: "catalogue", cloudSeaScope: "catalogue" };
+  assert.equal(inspectFireglowScope({ fireglow }, CATALOGUE).fireglowScope, "regional");
+  assert.throws(() => inspectFireglowScope({ ...batch, tile: [1, 2] }, CATALOGUE), /catalogue/);
+  assert.throws(() => inspectFireglowScope({ ...batch, fireglow: { ...fireglow, alpha: fireglow.bravo } }, CATALOGUE), /grid/);
+  assert.throws(() => inspectFireglowScope({ ...batch, fireglow: { alpha: fireglow.alpha } }, CATALOGUE), /catalogue/);
+  assert.throws(() => inspectFireglowScope({ ...batch, fireglowScope: "all" }, CATALOGUE), /scope/);
+  const receipt = { ...inspectFireglowScope(batch, CATALOGUE), runAt: RUN_AT, fetchedAt: RUN_AT };
+  const date = DATES[0];
+  const byId = make => Object.fromEntries(CATALOGUE.map(site => [site.id, make(site)]));
+  const snapshot = { date, model: "gfs", sites: byId(() => ({ morning: {}, evening: {} })),
+    sourceQuality: { bySite: byId(() => ({ status: "available" })) },
+    provenance: { sourcesBySite: byId(site => [{ providerRunAt: RUN_AT, sourceFetchedAt: RUN_AT,
+      nativeGrid: { ...site, providerModel: "ncep_gfs013" },
+      effectiveTimes: Array.from({ length: 24 }, (_, h) => date + "T" + String(h).padStart(2, "0") + ":00"),
+    }]) } };
+  validateFireglowTrial(receipt, CATALOGUE, snapshot, date, false);
+  assert.throws(() => validateFireglowTrial(receipt, CATALOGUE, snapshot, date, true), /read-only/);
+  assert.throws(() => validateFireglowTrial(receipt, CATALOGUE, snapshot, DATES[1], false), /mismatch/);
+  snapshot.provenance.sourcesBySite.alpha = [];
+  assert.throws(() => validateFireglowTrial(receipt, CATALOGUE, snapshot, date, false), /alpha/);
 });

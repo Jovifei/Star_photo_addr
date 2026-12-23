@@ -66,6 +66,55 @@ export function catalogueHash(catalogue) {
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
+/** Full Fireglow is an explicit offline trial. Never infer it from a score count. */
+export function inspectFireglowScope(batch, catalogue) {
+  const scope = batch.fireglowScope ?? "regional";
+  const ids = Object.keys(batch.fireglow ?? {});
+  if (scope !== "regional" && scope !== "catalogue") throw new Error("Unknown Fireglow scope");
+  if (scope === "catalogue") {
+    if (batch.tile != null || batch.cloudSeaScope !== "catalogue" || !catalogue.length ||
+        ids.length !== catalogue.length || catalogue.some(site => !Object.hasOwn(batch.fireglow, site.id))) {
+      throw new Error("Full public batch does not match the Fireglow catalogue");
+    }
+    for (const site of catalogue) {
+      const grid = batch.fireglow[site.id];
+      // Nearest GFS013 cell, half of the native spacing in each axis.
+      if (!grid || !Number.isFinite(grid.latitude) || !Number.isFinite(grid.longitude) ||
+          Math.abs(grid.latitude - site.latitude) > 0.11714935 / 2 + 1e-7 ||
+          Math.abs(grid.longitude - site.longitude) > 180 / 3072 + 1e-7) {
+        throw new Error("Fireglow native grid mismatch " + site.id);
+      }
+    }
+  }
+  return { fireglowScope: scope, fireglowSiteCount: ids.length,
+    ...(scope === "catalogue" && { fireglowCatalogueHash: catalogueHash(catalogue) }) };
+}
+
+export function validateFireglowTrial(receipt, catalogue, snapshot, date, writable) {
+  if ((receipt.fireglowScope ?? "regional") === "regional") return;
+  if (writable) throw new Error("Full Fireglow trial requires a separate read-only preview");
+  if (receipt.fireglowScope !== "catalogue" || receipt.fireglowSiteCount !== catalogue.length ||
+      receipt.fireglowCatalogueHash !== catalogueHash(catalogue) || snapshot.date !== date ||
+      snapshot.model !== "gfs" || Object.keys(snapshot.sites ?? {}).length !== catalogue.length) {
+    throw new Error("Fireglow trial receipt or snapshot mismatch");
+  }
+  const fireglow = {};
+  for (const { id } of catalogue) {
+    const sources = snapshot.provenance?.sourcesBySite?.[id];
+    const source = sources?.[0];
+    if (!snapshot.sites[id]?.morning || !snapshot.sites[id]?.evening ||
+        snapshot.sourceQuality?.bySite?.[id]?.status !== "available" ||
+        sources?.length !== 1 || source?.nativeGrid?.providerModel !== "ncep_gfs013" ||
+        source.providerRunAt !== receipt.runAt || source.sourceFetchedAt !== receipt.fetchedAt ||
+        source.effectiveTimes?.length !== 24 || !Array.from({ length: 24 }, (_, hour) =>
+          date + "T" + padHour(hour) + ":00").every((time, index) => source.effectiveTimes[index] === time)) {
+      throw new Error("Fireglow trial source mismatch " + id);
+    }
+    fireglow[id] = source.nativeGrid;
+  }
+  inspectFireglowScope({ ...receipt, cloudSeaScope: "catalogue", fireglow }, catalogue);
+}
+
 function padHour(hour) {
   return String(hour).padStart(2, "0");
 }

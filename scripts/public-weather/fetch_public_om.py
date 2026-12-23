@@ -310,11 +310,15 @@ def tile(point):
     return point[0] // 20, point[1] // 20
 
 
-def select_sites(catalogue, chosen_tile):
+def select_sites(catalogue, chosen_tile, *, all_fireglow=False):
     cloud = catalogue["cloudSea"]
     fire = catalogue["fireglow"]
     if not cloud or len({site["id"] for site in cloud}) != len(cloud):
         raise ValueError("CloudSea catalogue must contain unique sites")
+    if all_fireglow:
+        if chosen_tile is not None or not fire or len({site["id"] for site in fire}) != len(fire):
+            raise ValueError("Full Fireglow needs a unique catalogue and no regional tile")
+        return cloud, fire, None
     available = Counter(tile(grid_point(site, PRESSURE)) for site in cloud)
     selected = chosen_tile or list(available.most_common(1)[0][0])
     if chosen_tile is not None:
@@ -419,13 +423,16 @@ def main():
     parser.add_argument("--date", action="append", required=True, type=date.fromisoformat)
     parser.add_argument("--tile", nargs=2, type=int, metavar=("ROW", "COLUMN"),
                         help="restrict to one diagnostic GFS025 20-cell tile; by default all CloudSea sites are fetched")
+    parser.add_argument("--all-fireglow", action="store_true",
+                        help="diagnose the complete Fireglow catalogue in a separate offline batch")
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir():
         raise ValueError("Provide a new output path inside an existing isolated directory")
     days = sorted(set(args.date))
     if len(days) != 2 or (days[-1] - days[0]).days != 1:
         raise ValueError("Two consecutive Shanghai dates are required")
-    cloud, fire, selected = select_sites(json.loads(args.catalogue.read_text(encoding="utf-8-sig")), args.tile)
+    cloud, fire, selected = select_sites(json.loads(args.catalogue.read_text(encoding="utf-8-sig")),
+                                         args.tile, all_fireglow=args.all_fireglow)
     budget = TrafficBudget()
     started = datetime.now(timezone.utc)
     times = [datetime.combine(day, time(hour), SHANGHAI).astimezone(timezone.utc) for day in days for hour in range(24)]
@@ -455,11 +462,17 @@ def main():
     if timeline[start:stop] != times:
         raise RuntimeError("Native GFS surface run has missing or non-hourly valid times")
     pressure_points = sorted({grid_point(site, PRESSURE) for site in cloud})
+    cloud_points = sorted({grid_point(site, SURFACE) for site in cloud})
     surface_points = sorted({grid_point(site, SURFACE) for site in (*cloud, *fire)})
     scope = "regional" if args.tile else "catalogue"
-    print(f"Public GFS run {utc_text(reference)}; CloudSea {scope}, {len(cloud)} sites/{len(pressure_points)} grid points; fireglow {len(fire)} sites in {selected}", flush=True)
+    area = "catalogue" if args.all_fireglow else selected
+    print(f"Public GFS run {utc_text(reference)}; CloudSea {scope}, {len(cloud)} sites/{len(pressure_points)} grid points; fireglow {len(fire)} sites in {area}", flush=True)
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        surface_jobs = {pool.submit(read_surface, name, surface_path, surface_points, slice(start, stop), budget): name
+        # Wind and humidity are only consumed by CloudSea. Preserve the
+        # existing regional path and expand only the four shared variables.
+        surface_jobs = {pool.submit(read_surface, name, surface_path,
+                                    cloud_points if args.all_fireglow and name not in SHARED_FIELDS else surface_points,
+                                    slice(start, stop), budget): name
                         for name in SURFACE_FIELDS}
         terrain_p = pool.submit(read_terrain, PRESSURE, pressure_points, budget)
         terrain_s = pool.submit(read_terrain, SURFACE, surface_points, budget)
@@ -504,6 +517,7 @@ def main():
         "dates": [day.isoformat() for day in days],
         "times": [int(value.timestamp()) for value in times], "tile": selected,
         "cloudSeaScope": scope, "pressureEncoding": pressure_encoding,
+        "fireglowScope": "catalogue" if args.all_fireglow else "regional",
         "surfaceEncoding": surface_encoding,
         "referenceByDomain": {SURFACE: utc_text(references[SURFACE]), PRESSURE: utc_text(references[PRESSURE])},
         "sourceObjects": budget.object_report(),
