@@ -134,7 +134,7 @@ export interface MapCanvasProps {
  *   - `layers` props allow callers to toggle VIIRS / cloud / boundary / recommendation
  *     layers independently. The `/viirs` recommendation page uses this to show only
  *     the basemap + Chinese labels + recommendation markers.
- *   - `children` prop allows injecting page-specific markers (e.g. RecommendationMarker).
+ *   - `children` prop allows injecting page-specific markers (e.g. ViewportRecommendationMarkers).
  *   - `recenterOnSelect` auto-pans the map to the store's selected location. The
  *     `/viirs` page opts out so a previously selected location does not hijack
  *     the nationwide overview on mount.

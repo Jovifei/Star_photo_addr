@@ -556,7 +556,6 @@
 .workspace-input .map-search-card,
 .workspace-inspector .map-legend,
 .workspace-inspector .map-view-actions,
-.workspace-inspector .map-panel-manager,
 .workspace-canvas .map-headline,
 .workspace-inspector .map-headline {
   position: static !important;

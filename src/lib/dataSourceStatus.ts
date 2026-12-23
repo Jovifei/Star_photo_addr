@@ -44,12 +44,3 @@ export interface DataSourceHealthResponse {
   nextRefreshAt?: string;
   sources: Record<DataSourceProbe["id"], DataSourceProbe>;
 }
-
-export function dataSourceStatusLabel(status: DataSourceProbeStatus): string {
-  return {
-    available: "可用",
-    degraded: "降级",
-    unconfigured: "未配置",
-    "not-installed": "未安装",
-  }[status];
-}

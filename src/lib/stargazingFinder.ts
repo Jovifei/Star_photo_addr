@@ -9,8 +9,6 @@ import type {
   FinderWeatherRecord,
 } from "./stargazingFinderTypes";
 
-export const FINDER_SOURCE = "darkmap.cn / IUCN / 中国绿发会 / VIIRS";
-
 const WMO_CODE_MAP: Record<number, { type: string; cloudy: boolean }> = {
   0: { type: "晴", cloudy: false },
   1: { type: "少云", cloudy: false },
@@ -269,26 +267,4 @@ export function evaluateFinderLocation(
     altitudeWarning: evaluateFinderHighAltWarning(location),
     hazardWarning: buildFinderHazardWarning(location, analysis),
   };
-}
-
-export function ratingLabel(rating: FinderRating): string {
-  return {
-    perfect: "完全符合",
-    great: "非常符合",
-    good: "比较符合",
-    fair: "不太符合",
-    poor: "完全不符",
-    unknown: "暂无数据",
-  }[rating];
-}
-
-export function ratingColor(rating: FinderRating): string {
-  return {
-    perfect: "#00e5ff",
-    great: "#2196f3",
-    good: "#4caf50",
-    fair: "#ffc107",
-    poor: "#ef5350",
-    unknown: "#91a0b8",
-  }[rating];
 }

@@ -211,34 +211,6 @@ export interface ObservationSnapshot {
   sourceFetchedAt?: string;
 }
 
-export type CloudTimeDomain = "observation" | "forecast" | "reference";
-
-/** One normalized map frame used by the forecast data card and overlays. */
-export interface ForecastMapFrame {
-  time: string;
-  cloudCover: number | null;
-  cloudHigh: number | null;
-  cloudMid: number | null;
-  cloudLow: number | null;
-  precipitation: number | null;
-  windSpeed: number | null;
-  windDirection: number | null;
-  model: ForecastModel;
-  source: "Open-Meteo";
-  isForecast: true;
-  units: Record<string, string>;
-}
-
-export type SourceAvailability = "available" | "degraded" | "unconfigured" | "not-installed" | "expired";
-
-export interface SourceStatus {
-  id: string;
-  label: string;
-  status: SourceAvailability;
-  detail: string;
-  updatedAt?: string;
-}
-
 export interface ForecastMetadata {
   providerValidationVersion?: string;
   timeAxisVersion?: "epoch-v1";
@@ -474,30 +446,6 @@ export interface CloudGridData {
   model: ForecastModel;
   rows?: number;
   cols?: number;
-}
-
-/** Three-layer cloud coverage interpolation result at a single time tick. */
-export interface CloudLayerValues {
-  high: number; // 0-100
-  mid: number; // 0-100
-  low: number; // 0-100
-}
-
-/** Table cell: evaluation status for a location on a given night. */
-export interface StarWindowCell {
-  nightKey: string;
-  /** Evaluation status. */
-  status: NightStatus;
-  /** Score 0-100. */
-  score: number;
-  /** Whether the forecast is still loading. */
-  loading: boolean;
-}
-
-/** Table row: all night evaluations for one location. */
-export interface StarWindowRow {
-  location: Location;
-  cells: Map<string, StarWindowCell>;
 }
 
 /** Table sort direction. */

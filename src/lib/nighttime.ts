@@ -10,7 +10,6 @@
 
 import {
   CHINA_BOUNDS,
-  METEOR_SHOWER_NIGHTS,
   NIGHT_END,
   NIGHT_START,
 } from "./constants";
@@ -74,15 +73,10 @@ export function addDays(dateKey: string, count: number, timeZone = "UTC"): strin
   return localDateKey(base, timeZone);
 }
 
-/** The fixed 11 Perseids observation nights (evening-date keys). */
-export function meteorShowerNightKeys(): string[] {
-  return [...METEOR_SHOWER_NIGHTS];
-}
-
 /**
  * Upcoming nights relative to `now`. If it is already past the local 07:00 the
  * first night is "today" (evening), otherwise we start from "yesterday" so the
- * current ongoing night is included. Falls back to the fixed shower window.
+ * current ongoing night is included.
  */
 export function nextNightKeys(days: number, now = new Date()): string[] {
   const timeZone = "Asia/Shanghai";
@@ -176,11 +170,6 @@ export function scoreDateForForecastTime(
   const hour = Number(timeString.slice(11, 13));
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(hour)) return fallback;
   return hour < 7 ? addDays(date, -1) : date;
-}
-
-/** Whether an hourly string belongs to ANY of the given night keys. */
-export function isInNightRange(timeString: string, nightKeys: string[]): boolean {
-  return nightKeys.some((key) => isInNight(timeString, key));
 }
 
 /** Number of hourly ticks in a single night window: 20→23 (4h) + 00→05 (6h) = 10. */
@@ -283,18 +272,6 @@ export function formatHourWithDate(timeString: string, nightKey: string): string
       ? datePart !== nightKey
       : Number.isFinite(hour) && hour <= NIGHT_END;
   return isNextDay ? `${hhmm}（次日）` : hhmm;
-}
-
-export function relativeFreshness(isoString?: string | null): string {
-  if (!isoString) return "尚未更新";
-  const minutes = Math.max(
-    0,
-    Math.round((Date.now() - new Date(isoString).getTime()) / 60000),
-  );
-  if (minutes < 1) return "刚刚更新";
-  if (minutes < 60) return `${minutes} 分钟前更新`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours} 小时前更新`;
 }
 
 /** Whether a coordinate falls inside the China VIIRS enhancement bounds. */

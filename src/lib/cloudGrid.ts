@@ -408,28 +408,3 @@ export function averageLayer(
     ? Math.round(valid.reduce((sum, value) => sum + value, 0) / valid.length)
     : null;
 }
-
-export function cloudValueToColor(value: number, alpha = 0.5): string {
-  const clamped = Math.max(0, Math.min(100, value));
-  const stops: Array<{ at: number; rgb: [number, number, number] }> = [
-    { at: 0, rgb: [0, 0, 0] },
-    { at: 20, rgb: [0x79, 0xcf, 0xe2] },
-    { at: 50, rgb: [0xd4, 0xb2, 0x73] },
-    { at: 80, rgb: [0xfc, 0x5a, 0x49] },
-    { at: 100, rgb: [0xcb, 0x77, 0x68] },
-  ];
-  let lower = stops[0]!;
-  let upper = stops.at(-1)!;
-  for (let index = 0; index < stops.length - 1; index += 1) {
-    if (clamped >= stops[index]!.at && clamped <= stops[index + 1]!.at) {
-      lower = stops[index]!;
-      upper = stops[index + 1]!;
-      break;
-    }
-  }
-  const range = upper.at - lower.at;
-  const ratio = range > 0 ? (clamped - lower.at) / range : 0;
-  const channel = (index: number) =>
-    Math.round(lower.rgb[index] + (upper.rgb[index] - lower.rgb[index]) * ratio);
-  return `rgba(${channel(0)}, ${channel(1)}, ${channel(2)}, ${(alpha * (clamped / 100)).toFixed(3)})`;
-}

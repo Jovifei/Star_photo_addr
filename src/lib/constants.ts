@@ -269,12 +269,9 @@ export const CHINA_BOUNDS = {
 };
 
 /** Local asset bases (served from /public). */
-export const VIIRS_VISUAL_BASE = "/images/perseids/data/vnp46a4/2024";
 export const VIIRS_VALUE_BASE = "/images/perseids/data/vnp46a4/2024-values";
-export const VIIRS_SAMPLE_BASE = "/images/perseids/tiles-sample";
 export const WORLD_ATLAS_IMAGE = "/images/perseids/data/world-atlas-2015.webp";
 export const CITY_CANDIDATES_URL = "/images/perseids/data/cities.json";
-export const VIIRS_META_URL = "/images/perseids/data/vnp46a4-2024.json";
 
 /**
  * Configurable raster basemap. The former anonymous CARTO endpoint now paints
@@ -320,11 +317,6 @@ export const TIANDITU_CIA_W_URL =
 export const TIANDITU_ATTRIBUTION =
   '&copy; <a href="https://www.tianditu.gov.cn">天地图</a>';
 
-/** Cache keys (deliberately NOT the old `star-weather-*` keys). */
-export const FORECAST_CACHE_KEY = "perseids-forecast-v1";
-export const LOCATIONS_CACHE_KEY = "perseids-locations-v1";
-export const FORECAST_CACHE_MAX_AGE_MS = 60 * 60 * 1000;
-
 /** localStorage key for persisted selected location (v2, versioned). */
 export const SELECTED_LOCATION_STORAGE_KEY = "perseids-selected-location-v2";
 export const CUSTOM_CANDIDATES_STORAGE_KEY = "perseids-custom-candidates-v1";
@@ -355,12 +347,3 @@ export const DEFAULT_CLOUD_STATE: CloudState = {
   precipitationEnabled: true,
   range: 7,
 };
-
-/** Cloud-coverage colour stops for Canvas IDW rendering (value 0-100 → colour). */
-export const CLOUD_COLOR_STOPS: Array<{ value: number; color: string }> = [
-  { value: 0, color: "rgba(0,0,0,0)" },
-  { value: 20, color: "#79cfe2" },
-  { value: 50, color: "#d4b273" },
-  { value: 80, color: "#fc5a49" },
-  { value: 100, color: "#cb7768" },
-];
