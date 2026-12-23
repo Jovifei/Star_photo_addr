@@ -43,12 +43,17 @@ try {
   const [command, inputArg, outputArg] = process.argv.slice(2);
   if (command === "catalogue") {
     if (!inputArg) throw new Error("Usage: node adapter.mjs catalogue <new-output.json>");
-    const output = resolve(inputArg);
-    await writeFile(output, JSON.stringify({
+    const catalogue = {
       cloudSea: CLOUD_SEA_SITES.map(({ id, latitude, longitude }) => ({ id, latitude, longitude })),
       fireglow: OBSERVING_SITES.map(({ id, latitude, longitude }) => ({ id, latitude, longitude })),
-    }, null, 2), { flag: "wx" });
-    console.log(JSON.stringify({ output, cloudSea: CLOUD_SEA_SITES.length, fireglow: OBSERVING_SITES.length }));
+    };
+    if (inputArg === "-") {
+      console.log(JSON.stringify({ ...catalogue, scoreVersion: CLOUD_SEA_SCORE_VERSION }));
+    } else {
+      const output = resolve(inputArg);
+      await writeFile(output, JSON.stringify(catalogue, null, 2), { flag: "wx" });
+      console.log(JSON.stringify({ output, cloudSea: CLOUD_SEA_SITES.length, fireglow: OBSERVING_SITES.length }));
+    }
   } else if (command === "generate") {
     if (!inputArg || !outputArg) throw new Error("Usage: node adapter.mjs generate <batch.json> <empty-output-directory>");
     const batch = JSON.parse(await readFile(resolve(inputArg), "utf8"));
