@@ -12,3 +12,9 @@
 6. 核对 healthz 实际 SHA、两日晨晚评分和共同地点、选点、来源时刻。记录云海完整与部分覆盖。数据沿用原 30 分钟时效。X-Star-Weather-Mode 标记预览入口，X-Star-Weather-Batch 标记已生效批次。
 
 [数据许可 CC BY 4.0](https://open-meteo.com/en/license) · [对象格式及发布说明](https://github.com/open-meteo/open-data)
+
+## 火烧云全目录试验
+
+只在独立目录执行第 2 步，额外传 `--all-fireglow`，与 `--tile` 互斥。试验与默认区域刷新使用不同的输入文件、空状态目录和端口。云海与火烧云共用一份起报和资源预算。每个火烧云点只取低中高云量及降水，不能用页面上的目录行数代替实际覆盖。
+
+第 3 步验证火烧云目录、格点和两日逐时必需值。核对回执中的 `fireglowScope=catalogue`、目录数量及哈希。启动第 4 步预览时省略备用端口和写入目录。只读预览逐站核验来源与时次，快照的 `X-Star-Fireglow-Scope` 为 `catalogue`，批号以 `catalogue-` 开头。可写启动会拒绝此试验批。不得据此替换默认区域刷新、托管来源或开启自动切源。

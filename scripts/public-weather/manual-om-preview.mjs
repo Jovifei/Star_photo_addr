@@ -15,6 +15,7 @@ import {
   sameDates,
   targetDates,
   validateActivePointer,
+  validateFireglowTrial,
   writeActivePointer,
 } from "./batch-qualification.mjs";
 
@@ -156,6 +157,7 @@ async function activate(state, batch, qualification) {
 }
 
 let manual = null;
+let fullTrial = false;
 const proxy = createServer((incoming, outgoing) => {
   const backend = active;
   let url;
@@ -192,6 +194,7 @@ const proxy = createServer((incoming, outgoing) => {
     if (snapshot) {
       headers["cache-control"] = "no-store";
       headers["x-star-weather-batch"] = backend.batch;
+      if (fullTrial) headers["x-star-fireglow-scope"] = "catalogue";
     }
     outgoing.writeHead(response.statusCode, headers);
     response.pipe(outgoing);
@@ -253,6 +256,14 @@ try {
   });
   if (!qualification.qualified || qualification.summary.contract.scoreVersion !== expected.scoreVersion) {
     throw new Error("初始批次不合格或评分版本不符：" + qualificationMessage(qualification));
+  }
+  fullTrial = (qualification.receipt.fireglowScope ?? "regional") !== "regional";
+  if (fullTrial) {
+    batch = "catalogue-" + qualification.receipt.fetchedAt;
+    for (const date of dates) {
+      const fire = JSON.parse(await readFile(resolve(seed, "observing", "fireglow-source-v2-" + date + "-gfs.json"), "utf8"));
+      validateFireglowTrial(qualification.receipt, expected.fireglow, fire, date, Boolean(refreshRoot));
+    }
   }
   active = await startBackend(seed, internalPort, batch);
   await verifyBackendBatch(active, dates, qualification.summary.contract);

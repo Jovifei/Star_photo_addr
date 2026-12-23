@@ -60,3 +60,18 @@ class RangeIntegrity(unittest.TestCase):
             self.read()
         self.assertEqual(self.request.call_count, 3)
         self.assertFalse(self.reader.spatial_ranges)
+
+
+class FireScope(unittest.TestCase):
+    def test_full_scope_is_explicit_and_not_compatible_with_a_tile(self):
+        from fetch_public_om import select_sites
+        points = [{"id": str(i), "latitude": lat, "longitude": 110} for i, lat in enumerate([30, 30, 45])]
+        catalogue = {"cloudSea": points[:2], "fireglow": points}
+        self.assertEqual(len(select_sites(catalogue, None)[1]), 2)
+        _, fire, tile = select_sites(catalogue, None, all_fireglow=True)
+        self.assertEqual(fire, points)
+        self.assertIsNone(tile)
+        with self.assertRaises(ValueError):
+            select_sites(catalogue, [24, 59], all_fireglow=True)
+        with self.assertRaises(ValueError):
+            select_sites({**catalogue, "fireglow": points + points}, None, all_fireglow=True)
