@@ -520,6 +520,7 @@ export async function fetchFinderWeatherRange(
     batches.push(FINDER_LOCATIONS.slice(index, index + BATCH_SIZE));
   }
   let cursor = 0;
+  let calendarLimit: OpenMeteoRateLimitError | undefined;
   const worker = async () => {
     while (cursor < batches.length) {
       const batchIndex = cursor;
@@ -527,6 +528,7 @@ export async function fetchFinderWeatherRange(
       const batch = batches[batchIndex];
       if (!batch) continue;
       try {
+        if (calendarLimit) throw calendarLimit;
         const batchResult = await requestBatch(
           batch,
           missingDates,
@@ -553,6 +555,11 @@ export async function fetchFinderWeatherRange(
         }
       } catch (error) {
         if (signal.aborted) throw error;
+        // Calendar-day callers need the typed cause, not a string reconstructed
+        // from an arbitrary failed site. Do not start more batches during a limit.
+        if (window === "calendar-day" && error instanceof OpenMeteoRateLimitError) {
+          if (!calendarLimit || error.retryAfterMs > calendarLimit.retryAfterMs) calendarLimit = error;
+        }
         const message =
           error instanceof Error ? error.message : "天气请求失败";
         for (const date of missingDates) {
@@ -599,6 +606,9 @@ export async function fetchFinderWeatherRange(
       responses[date] = response;
     } else if (cached && dataAgeMs(cached.response.sourceFetchedAt ?? cached.response.fetchedAt) < 6 * 60 * 60_000) {
       responses[date] = staleResponse(cached.response);
+    } else if (calendarLimit && uniqueDates.length === 1 &&
+               Object.values(data).every(record => record.status === "error")) {
+      throw calendarLimit;
     } else {
       responses[date] = response;
     }

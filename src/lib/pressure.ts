@@ -432,7 +432,18 @@ function pressureBatchRows(raw: unknown, expectedLocations: number): unknown[] {
   if (list.length !== expectedLocations) {
     throw new Error("气压上游返回 " + list.length + " 个地点，与请求的 " + expectedLocations + " 个地点不匹配");
   }
-  return list;
+  if (!list.some(entry => isRecord(entry) && "location_id" in entry)) return list;
+  // Open-Meteo may omit the zero-valued id. Once ids are present, never
+  // silently attribute a reordered, duplicated or truncated row to a peer.
+  const ordered: unknown[] = [];
+  for (const entry of list) {
+    const id = isRecord(entry) && "location_id" in entry ? entry.location_id : 0;
+    if (typeof id !== "number" || !Number.isInteger(id) || id < 0 || id >= expectedLocations || id in ordered) {
+      throw new Error("气压上游地点编号重复或越界");
+    }
+    ordered[id] = entry;
+  }
+  return ordered;
 }
 
 function parsePressureBatchSite(
@@ -520,8 +531,7 @@ export async function fetchPressureForecastBatch(
       const surfaceUrl = buildGfsSurfaceBatchUrl(url, pending);
       try {
         const rawSurface = await requestPressureJson(surfaceUrl.toString(), signal);
-        const entries = Array.isArray(rawSurface) ? rawSurface : [rawSurface];
-        if (entries.length !== pending.length) throw new Error("GFS 地面来源地点数量不一致");
+        const entries = pressureBatchRows(rawSurface, pending.length);
         pending.forEach((location, index) => {
           try { surface[location.id] = cloudSeaSurface(entries[index], date, "ncep_gfs013"); delete surfaceErrors[location.id]; }
           catch (error) { surfaceErrors[location.id] = error instanceof Error ? error.message : "地面补取不可用"; }
@@ -648,8 +658,7 @@ export async function fetchCloudSeaPressureBatchByDate(
   }
   try {
     const raw = await requestPressureJson(surfaceUrl.toString(), signal);
-    const entries = Array.isArray(raw) ? raw : [raw];
-    if (entries.length !== pending.length) throw new Error("GFS 地面来源地点数量不一致");
+    const entries = pressureBatchRows(raw, pending.length);
     for (const [index, location] of pending.entries()) {
       let days: Map<string, unknown>;
       try {

@@ -160,6 +160,12 @@ export function hasCompleteCloudSeaCoverage(
   );
 }
 
+type PressureGaps = Record<string, Record<string, {
+  missing?: string[];
+  invalid?: string[];
+  missingTime?: true;
+}>>;
+
 export interface CloudSeaSnapshot {
   scoreVersion?: string;
   providerValidationVersion?: string;
@@ -175,6 +181,8 @@ export interface CloudSeaSnapshot {
   refreshError?: string;
   coverageFallback?: {
     attemptedAt: string;
+    pressureGaps?: PressureGaps;
+    inputFailures?: CloudSeaSnapshot["inputFailures"];
     surfaceAvailableSites: number;
     pressureReceivedSites: number;
     pressureCompleteSites: number;
@@ -185,6 +193,9 @@ export interface CloudSeaSnapshot {
   pressure?: CloudSeaPressureSummary;
   /** Actual 17-level completeness; never used to suppress a real low score. */
   pressureFull17?: CloudSeaFullPressureSummary;
+  /** Only incomplete target hours of received profiles. No raw provider payload. */
+  pressureGaps?: PressureGaps;
+  inputFailures?: { pressure: Record<string, string>; surface: Record<string, string> };
   /** True once the original acquisition is older than the six-hour retention. */
   scoresExpired?: boolean;
   sites: Record<string, CloudSeaSiteScore>;
@@ -1097,16 +1108,37 @@ export function buildCloudSeaSnapshot(
     totalSites - availableSites,
     Object.keys(pressureErrors).length,
   );
-  const full17CompleteSites = CLOUD_SEA_SITES.filter((site) => {
-    const response = pressureBySite[site.id];
-    if (!response || response.stale || response.model !== model) return false;
-    return [[5, 6, 7, 8], [17, 18, 19]].every(hours => hours.every(hour => {
-      const time = `${date}T${String(hour).padStart(2, "0")}:00`;
-      const profile = pressureProfileAt(response, time);
-      return profile !== null && profile.length === PRESSURE_LEVELS.length &&
-        profile.every(isCompletePressureLevelSample);
-    }));
-  }).length;
+  let full17CompleteSites = 0;
+  const pressureGaps: PressureGaps = {};
+  for (const { id } of CLOUD_SEA_SITES) {
+    const response = pressureBySite[id];
+    if (!response || response.stale || response.model !== model) continue;
+    for (const hour of [...morningHours, ...eveningHours]) {
+      const clock = String(hour).padStart(2, "0") + ":00";
+      const profile = pressureProfileAt(response, date + "T" + clock);
+      if (profile?.length === PRESSURE_LEVELS.length && profile.every(isCompletePressureLevelSample)) continue;
+      const gaps = pressureGaps[id] ??= {};
+      if (!profile?.length) {
+        gaps[clock] = { missingTime: true };
+        continue;
+      }
+      const invalid = profile.flatMap(level => level.providerIssues?.map(issue => issue.field) ?? []);
+      const missing: string[] = [];
+      for (const p of PRESSURE_LEVELS) {
+        const level = profile.find(sample => sample.pressure === p);
+        const values = {
+          cloud_cover: level?.cloudCover, relative_humidity: level?.humidity,
+          temperature: level?.temperature, geopotential_height: level?.heightMsl,
+        };
+        for (const [key, value] of Object.entries(values)) {
+          const field = key + "_" + p + "hPa";
+          if (value == null && !invalid.includes(field)) missing.push(field);
+        }
+      }
+      gaps[clock] = { ...(invalid.length && { invalid }), ...(missing.length && { missing }) };
+    }
+    if (!pressureGaps[id]) full17CompleteSites++;
+  }
 
   return {
     scoreVersion: CLOUD_SEA_SCORE_VERSION,
@@ -1176,6 +1208,7 @@ export function buildCloudSeaSnapshot(
     // with fewer than 17 complete levels can still publish a real score under
     // the original >=6-level rule; it simply is not "full 17-level complete".
     pressureFull17: { completeSites: full17CompleteSites, totalSites },
+    ...(Object.keys(pressureGaps).length > 0 && { pressureGaps }),
     sites: sitesRecord,
   };
 }
