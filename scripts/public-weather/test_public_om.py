@@ -1,0 +1,62 @@
+"""Deterministic HTTP range failures, never uses the network."""
+from io import BytesIO
+import unittest
+from unittest.mock import Mock, patch
+
+from requests import Response
+from urllib3.exceptions import ProtocolError
+
+from fetch_public_om import OpenDataReader, TrafficBudget
+
+
+def reply(body, status=206, etag='"original"'):
+    result = Response()
+    result.status_code = status
+    result.headers.update({"Content-Range": "bytes 2-5/10", "ETag": etag})
+    result.raw = BytesIO(body) if isinstance(body, bytes) else body
+    return result
+
+
+class RangeIntegrity(unittest.TestCase):
+    def setUp(self):
+        self.budget = TrafficBudget()
+        self.reader = OpenDataReader(self.budget)
+        self.addCleanup(self.reader.session.close)
+        self.reader.objects["test"] = 10, '"original"'
+        self.request = self.reader.session.request = Mock()
+
+    def read(self):
+        return self.reader.spatial_range("test", 2, 6)
+
+    @patch("fetch_public_om.monotonic.sleep")
+    def test_truncated_or_disconnected_range_retries_exact_bytes(self, sleep):
+        sleep.side_effect = lambda _: setattr(self.budget, "cooldown_until", 0)
+        broken = Mock()
+        broken.read.side_effect = ProtocolError("IncompleteRead")
+        self.request.side_effect = [reply(broken), reply(b"ab"), reply(b"abcd")]
+        self.assertEqual(self.read(), b"abcd")
+        self.assertEqual(self.read(), b"abcd")
+        self.assertEqual(self.request.call_count, 3)
+        for call in self.request.call_args_list:
+            self.assertEqual(call.kwargs["headers"]["Range"], "bytes=2-5")
+            self.assertEqual(call.kwargs["headers"]["If-Match"], '"original"')
+        self.assertEqual(self.budget.bytes, 12)
+        self.assertEqual(len(self.budget.backoffs), 2)
+        self.assertEqual(self.budget.object_report()[0]["rangeBytes"], 4)
+
+    def test_mismatched_object_or_ignored_range_is_never_used(self):
+        for response in [reply(b"abcd", etag='"other"'), reply(b"abcd", status=200)]:
+            self.request.return_value = response
+            with self.assertRaises(RuntimeError):
+                self.read()
+            self.assertFalse(self.reader.spatial_ranges)
+        self.assertEqual(self.request.call_count, 2)
+
+    @patch("fetch_public_om.monotonic.sleep")
+    def test_exhaustion_never_caches_partial_response(self, sleep):
+        sleep.side_effect = lambda _: setattr(self.budget, "cooldown_until", 0)
+        self.request.side_effect = [reply(b"a") for _ in range(3)]
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            self.read()
+        self.assertEqual(self.request.call_count, 3)
+        self.assertFalse(self.reader.spatial_ranges)

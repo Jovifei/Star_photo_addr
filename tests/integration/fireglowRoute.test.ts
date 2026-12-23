@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   sourceFetchedAt: null as string | null,
   buildStale: false,
   malformed: false,
+  missingPeer: false,
 }));
 
 vi.mock("@/lib/stargazingFinderWeather", () => ({
@@ -38,7 +39,10 @@ vi.mock("@/lib/fireglow", () => ({
     },
     source: "test",
     stale: state.buildStale,
-    sourceQuality: { version: 1, bySite: { "test-site": { status: "available", model } }, staleScope: "none" },
+    sourceQuality: { version: 1, bySite: {
+      "test-site": { status: "available", model },
+      peer: { status: state.missingPeer ? "error" : "available", model },
+    }, staleScope: "none" },
     sites: {
       "test-site": {
         evening: {
@@ -97,9 +101,34 @@ beforeEach(() => {
   state.sourceFetchedAt = null;
   state.buildStale = false;
   state.malformed = false;
+  state.missingPeer = false;
 });
 
 describe("GET /api/fireglow/snapshot", () => {
+  it("does not replace a more complete source batch when the score count is unchanged", async () => {
+    state.mode = "valid";
+    const { GET } = await import("@/app/api/fireglow/snapshot/route");
+    const query = "date=2026-09-24&model=icon";
+    await GET(request(query));
+    state.missingPeer = true;
+    const response = await GET(request(query + "&refresh=1"));
+    expect(response.headers.get("X-Fireglow-Cache")).toBe("disk-protected-fallback");
+    expect((await response.json()).sourceQuality.bySite.peer.status).toBe("available");
+  });
+
+  it("expires retained data by original source time even when the snapshot was just generated", async () => {
+    vi.useFakeTimers();
+    try {
+      state.mode = "valid";
+      state.sourceFetchedAt = new Date(Date.now() - 5 * 3600_000).toISOString();
+      const { GET } = await import("@/app/api/fireglow/snapshot/route");
+      const query = "date=2026-09-27&model=icon";
+      await GET(request(query));
+      expect((await GET(request(query + "&cache_only=1"))).status).toBe(200);
+      vi.setSystemTime(Date.now() + 3600_001);
+      expect((await GET(request(query + "&cache_only=1"))).status).toBe(429);
+    } finally { vi.useRealTimers(); }
+  });
   it("uses Best Match when no model is specified", async () => {
     state.mode = "valid";
     const { GET } = await import("@/app/api/fireglow/snapshot/route");

@@ -12,6 +12,7 @@ import time as monotonic
 
 from omfiles import OmFileReader
 import requests
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 BUCKET = "https://openmeteo.s3.amazonaws.com"
 SURFACE = "ncep_gfs013"
@@ -122,6 +123,10 @@ class TrafficBudget:
         }
 
 
+class IncompleteBody(RuntimeError):
+    """HTTP status was accepted, but the response body was cut short."""
+
+
 class OpenDataReader:
     """OM files are accessed with bounded HTTP Range, never by downloading full grids."""
 
@@ -137,7 +142,7 @@ class OpenDataReader:
     def __exit__(self, *_):
         self.session.close()
 
-    def request(self, method, url, *, size=0, ranged=False, headers=None, timeout=(6, 18)):
+    def request(self, method, url, *, size=0, ranged=False, headers=None, timeout=(6, 18), consume=None):
         """Retry transient source failures with provider-directed backoff inside the budget."""
         last_error = None
         for attempt in range(RETRY_ATTEMPTS):
@@ -155,13 +160,20 @@ class OpenDataReader:
                     method, url, headers=headers or {}, timeout=timeout,
                     allow_redirects=False, stream=True,
                 )
-            except requests.RequestException as error:
+                status = response.status_code
+                if status not in TRANSIENT_STATUS:
+                    if consume is None:
+                        return response
+                    # stream=True only reads headers. Keep the bounded body read
+                    # inside the same retry and traffic budget as the request.
+                    with response:
+                        return consume(response)
+            except requests.HTTPError:
+                raise
+            except (requests.RequestException, ProtocolError, ReadTimeoutError, IncompleteBody) as error:
                 last_error = error
                 reason = type(error).__name__
             else:
-                status = response.status_code
-                if status not in TRANSIENT_STATUS:
-                    return response
                 retry_after = response.headers.get("Retry-After")
                 response.close()
                 last_error = RuntimeError(f"Open Data transient status {status}")
@@ -185,15 +197,20 @@ class OpenDataReader:
         raise last_error if last_error else RuntimeError("Open Data request failed")
 
     def json(self, url):
-        with self.request("GET", url, timeout=(6, 18)) as response:
+        def read_metadata(response):
             response.raise_for_status()
             if response.status_code != 200:
                 raise RuntimeError("Unexpected metadata response")
             data = response.raw.read(262_145)
             if len(data) > 262_144:
                 raise RuntimeError("Open Data metadata exceeds the limit")
+            length = response.headers.get("Content-Length")
+            if length is not None and len(data) != int(length):
+                raise IncompleteBody("Incomplete Open Data metadata")
             self.budget.note_object(url, len(data), response.headers.get("ETag"))
             return json.loads(data)
+
+        return self.request("GET", url, consume=read_metadata)
 
     def size(self, path):
         if path not in self.objects:
@@ -235,14 +252,21 @@ class OpenDataReader:
     def download_range(self, path, start, end):
         total, etag = self.objects[path]
         headers = {"Range": f"bytes={start}-{end - 1}", "If-Match": etag, "Accept-Encoding": "identity"}
-        with self.request("GET", path, size=end - start, ranged=True, headers=headers, timeout=(6, 18)) as response:
+
+        def read_range(response):
+            if response.headers.get("ETag") != etag:
+                raise RuntimeError("Open Data range object changed")
             if response.status_code != 206 or response.headers.get("Content-Range") != f"bytes {start}-{end - 1}/{total}":
                 raise RuntimeError(f"Open Data range rejected ({response.status_code})")
             body = response.raw.read(end - start + 1)
-            if len(body) != end - start:
-                raise RuntimeError("Incomplete Open Data range")
+            if len(body) < end - start:
+                raise IncompleteBody("Incomplete Open Data range")
+            if len(body) > end - start:
+                raise RuntimeError("Oversized Open Data range")
             self.budget.note_range(path, end - start)
             return body
+
+        return self.request("GET", path, size=end - start, ranged=True, headers=headers, consume=read_range)
 
 
 def retry_after_seconds(value):

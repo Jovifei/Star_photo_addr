@@ -19,6 +19,26 @@ afterEach(() => {
 });
 
 describe("FireGlow calendar-day weather window", () => {
+  it.each(["local-budget", "local-queue", "upstream-429"] as const)(
+    "preserves %s as a 429 with the original delay through the real batch worker", async source => {
+      vi.resetModules();
+      snapshotDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "fireglow-limit-"));
+      vi.stubEnv("OBSERVING_SNAPSHOT_DIR", snapshotDirectory);
+      const quota = await import("@/lib/openMeteoQuota");
+      const read = vi.spyOn(quota, "requestOpenMeteo")
+        .mockRejectedValue(new quota.OpenMeteoRateLimitError(41100, false, source));
+      try {
+        const { GET } = await import("@/app/api/fireglow/snapshot/route");
+        const date = addFinderDays(getShanghaiDate(), 2);
+        const response = await GET(new NextRequest("http://localhost/api/fireglow/snapshot?date=" + date));
+        expect(response.status).toBe(429);
+        expect(response.headers.get("Retry-After")).toBe("42");
+        expect(response.headers.get("X-Weather-Limit-Source")).toBe(source);
+        expect(read.mock.calls.length).toBeLessThanOrEqual(2);
+      } finally { read.mockRestore(); }
+    },
+  );
+
   it.each([4, 5, 6])("carries D+%i dawn through the route and score without changing Finder's overnight window", async (forecastOffset) => {
     vi.resetModules();
     vi.useFakeTimers();

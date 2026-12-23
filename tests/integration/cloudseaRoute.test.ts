@@ -723,6 +723,7 @@ describe("GET /api/cloudsea/snapshot", () => {
     expect(body.surface.status).toBe("available");
     expect(body.pressure.status).toBe("unavailable");
     expect(body.pressure.availableSites).toBe(0);
+    expect(body.inputFailures.pressure["cs-taizijian"]).toBe("unit");
     expect(body.sites["cs-taizijian"].morning.score).toBeNull();
     expect(body.sites["cs-taizijian"].morning.pressureStatus).toBe("unavailable");
     expect(response.headers.get("X-Cloudsea-Cache")).toBe("degraded");

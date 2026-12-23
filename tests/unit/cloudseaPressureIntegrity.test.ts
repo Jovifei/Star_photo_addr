@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { evaluateCloudSeaWindow } from "@/lib/cloudsea";
+import { CLOUD_SEA_SITES } from "@/lib/cloudseaSites";
+import { buildCloudSeaSnapshot, evaluateCloudSeaWindow } from "@/lib/cloudsea";
 import type { CloudSeaSite } from "@/lib/cloudseaSites";
 import {
   PRESSURE_LEVELS,
@@ -107,6 +108,16 @@ function hourly(times: string[], lowCloud = 90) {
 }
 
 describe("cloud-sea pressure provider integrity", () => {
+  it("attributes raw pressure field failures to a site and time without filling missing scores", () => {
+    const date = "2026-10-30";
+    const times = [5, 6, 7, 8, 17, 18, 19].map(hour => date + "T" + String(hour).padStart(2, "0") + ":00");
+    const id = CLOUD_SEA_SITES[0]!.id;
+    const pressure = pressureFor(times, pollutedProfile());
+    const report = buildCloudSeaSnapshot(date, pressure.model, {}, { [id]: pressure });
+    expect(report.pressureGaps?.[id]?.["05:00"]?.invalid).toContain("cloud_cover_850hPa");
+    expect(report.pressureGaps?.[id]?.["05:00"]?.missing ?? []).not.toContain("cloud_cover_850hPa");
+    expect(report.sites[id]!.morning.score).toBeNull();
+  });
   it("fails a polluted hour before the low-cloud clear shortcut", () => {
     const times = ["2026-10-30T05:00"];
     const result = evaluateCloudSeaWindow(
