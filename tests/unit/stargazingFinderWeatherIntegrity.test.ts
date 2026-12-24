@@ -57,6 +57,59 @@ afterEach(() => {
 });
 
 describe("finder weather batch integrity", () => {
+  it("renews a warm raw calendar batch once across dates and clients, keeping quota failures typed", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
+    const date = getShanghaiDate();
+    const next = addFinderDays(date, 1);
+    const last = addFinderDays(date, 2);
+    const fetchMock = vi.fn(async (url: string) => Response.json(fullForecastBatch(url, date)));
+    vi.stubGlobal("fetch", fetchMock);
+    const { fetchFireGlowWeather } = await import("@/lib/stargazingFinderWeather");
+    const load = (day: string, force: boolean) => fetchFireGlowWeather(day, new AbortController().signal, force, "gfs");
+    const initial = await load(next, false);
+    const calls = Math.ceil(FINDER_LOCATIONS.length / 24);
+    await vi.advanceTimersByTimeAsync(65_000);
+    const [a, b] = await Promise.all([load(next, true), load(last, true)]);
+    expect(a.sourceFetchedAt).not.toBe(initial.sourceFetchedAt);
+    expect(b.sourceFetchedAt).toBe(a.sourceFetchedAt);
+    expect((await load(date, true)).sourceFetchedAt).toBe(a.sourceFetchedAt);
+    expect(fetchMock).toHaveBeenCalledTimes(calls * 2);
+    await vi.advanceTimersByTimeAsync(65_000);
+    fetchMock.mockImplementation(async () => Response.json({ reason: "quota" }, { status: 429, headers: { "Retry-After": "100" } }));
+    await expect(load(next, true)).rejects.toMatchObject({ limitSource: "upstream-429" });
+    // Two workers have already dispatched when the first 429 arrives.
+    expect(fetchMock).toHaveBeenCalledTimes(calls * 2 + 2);
+    await expect(load(last, true)).rejects.toMatchObject({ limitSource: "provider-cooldown" });
+    expect(fetchMock).toHaveBeenCalledTimes(calls * 2 + 2);
+    expect((await load(next, false)).sourceFetchedAt).toBe(a.sourceFetchedAt);
+  });
+
+  it("manual calendar refresh bypasses disk after restart and preserves the real source on a timeout", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
+    rawTestDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "fireglow-manual-test-"));
+    vi.stubEnv("OBSERVING_SNAPSHOT_DIR", rawTestDirectory);
+    vi.stubEnv("FINDER_ENABLE_DISK_CACHE", "1");
+    const date = getShanghaiDate();
+    const fetchMock = vi.fn(async (url: string) => Response.json(fullForecastBatch(url, date)));
+    vi.stubGlobal("fetch", fetchMock);
+    const first = await (await import("@/lib/stargazingFinderWeather")).fetchFireGlowWeather(date, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(65_000);
+    vi.resetModules();
+    const { fetchFireGlowWeather } = await import("@/lib/stargazingFinderWeather");
+    const refreshed = await fetchFireGlowWeather(date, new AbortController().signal, true);
+    expect(refreshed.sourceFetchedAt).not.toBe(first.sourceFetchedAt);
+    expect(fetchMock).toHaveBeenCalledTimes(2 * Math.ceil(FINDER_LOCATIONS.length / 24));
+    await vi.advanceTimersByTimeAsync(65_000);
+    fetchMock.mockRejectedValue(new DOMException("timeout", "TimeoutError"));
+    const failed = await fetchFireGlowWeather(date, new AbortController().signal, true);
+    expect(failed.stale).toBe(true);
+    expect(failed.sourceFetchedAt).toBe(refreshed.sourceFetchedAt);
+  });
+
   it("refreshes fireglow raw sources at the 30-minute scoring boundary and marks failed refreshes stale", async () => {
     vi.resetModules();
     vi.useFakeTimers();
@@ -69,7 +122,7 @@ describe("finder weather batch integrity", () => {
     const calls = fetchMock.mock.calls.length;
     expect(calls).toBe(Math.ceil(FINDER_LOCATIONS.length / 24));
     await vi.advanceTimersByTimeAsync(29 * 60_000);
-    const reused = await fetchFireGlowWeather(date, new AbortController().signal, true, "best_match");
+    const reused = await fetchFireGlowWeather(date, new AbortController().signal, false, "best_match");
     expect(reused.sourceFetchedAt).toBe(first.sourceFetchedAt);
     expect(fetchMock).toHaveBeenCalledTimes(calls);
     await vi.advanceTimersByTimeAsync(60_001);
