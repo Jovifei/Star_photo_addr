@@ -1,7 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import BasemapPreview from "@/components/BasemapPreview";
-import { settleTopicDates, TopicCooldownError } from "@/lib/topicRequestPolicy";
+import { settleTopicDates, TopicCooldownError, weatherLimitLabel } from "@/lib/topicRequestPolicy";
 import { DEFAULT_FORECAST_MODEL } from "@/lib/forecastPolicy";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -251,10 +251,11 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
             ).then(async (response) => {
               const payload = await response.json().catch(() => null);
               const retryAfter = response.headers.get("Retry-After");
-              const cooldown = response.status === 429 || retryAfter !== null
-                ? new TopicCooldownError(payload?.error ?? "天气供应商冷却中，请稍后重试", retryAfter) : null;
+              const label = weatherLimitLabel(response.headers);
+              const cooldown = response.status === 429 || retryAfter !== null || response.headers.has("X-Weather-Limit")
+                ? new TopicCooldownError(label ?? payload?.error ?? "天气供应商冷却中，请稍后重试", retryAfter) : null;
               try {
-                if (!response.ok || !payload?.sites) throw new Error(payload?.error ?? "火烧云快照不可用");
+                if (!response.ok || !payload?.sites) throw new Error(label ?? payload?.error ?? "火烧云快照不可用");
                 if (!hasUsableFireGlowData(payload)) throw new Error("上游未返回有效火烧云评分，请点击刷新重试");
                 if (payload.date !== date || payload.model !== model) throw new Error("快照日期或模型与请求不一致，请重试");
                 // Retain the current valid payload and its original source/stale
@@ -268,7 +269,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
           (result) => result.cooldown,
         )
           .then(results => results.map(result => result.status === "fulfilled"
-            ? { status: "fulfilled" as const, value: result.value.snapshot } : result))
+            ? { status: "fulfilled" as const, value: result.value.snapshot, limit: result.value.cooldown?.message } : result))
           .then((results) => {
             if (controller.signal.aborted || loadTokenRef.current !== token) return;
             setDateErrors((current) => {
@@ -302,7 +303,8 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
             setError(results.flatMap((result, index) => {
               const message = result.status === "rejected"
                 ? (result.reason instanceof Error ? result.reason.message : "快照请求失败")
-                : result.value.refreshError ?? (result.value.stale ? "部分来源或快照状态已降级" : "");
+                : [...new Set([result.limit, result.value.refreshError].filter(Boolean))].join("，") ||
+                  (result.value.stale ? "部分来源或快照状态已降级" : "");
               return message ? [`${dateLabel(dates[index])}：${message}`] : [];
             }).join(" "));
           })
