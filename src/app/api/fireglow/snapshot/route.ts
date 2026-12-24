@@ -198,6 +198,7 @@ export async function GET(request: NextRequest) {
               "Cache-Control": "no-store",
               "X-Fireglow-Cache": "refresh-cooldown",
               ...openMeteoRateLimitHeaders(localRetryAfterSeconds),
+              "X-Weather-Limit-Source": "local-refresh",
             },
           },
         );
@@ -210,6 +211,7 @@ export async function GET(request: NextRequest) {
             "Cache-Control": "no-store",
             "X-Fireglow-Cache": "refresh-cooldown",
             ...openMeteoRateLimitHeaders(localRetryAfterSeconds),
+            "X-Weather-Limit-Source": "local-refresh",
           },
         },
       );

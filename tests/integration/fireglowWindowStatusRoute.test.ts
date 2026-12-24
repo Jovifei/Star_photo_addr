@@ -80,6 +80,7 @@ describe("fireglow weather outcomes through the real scorer and route", () => {
     expect(state.calls).toBe(2);
     const cooldown = await GET(request("&refresh=1"));
     expect(cooldown.headers.get("x-fireglow-cache")).toBe("refresh-cooldown");
+    expect(cooldown.headers.get("X-Weather-Limit-Source")).toBe("local-refresh");
     expect((await cooldown.json()).stale).toBe(true);
     expect(state.calls).toBe(2);
   });
