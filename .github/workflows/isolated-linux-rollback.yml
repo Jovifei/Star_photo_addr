@@ -1,0 +1,33 @@
+name: 逐星隔离整套回退
+on:
+  push:
+    branches: ["验证/逐星-20261224-13-隔离恢复核验"]
+permissions:
+  contents: read
+jobs:
+  rollback:
+    if: github.repository == 'Jovifei/Star_photo_addr'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 记录独立运行环境和真实父提交
+        run: |
+          mkdir "$RUNNER_TEMP/star-recovery"
+          git log -1 --format='%H %P %T' > "$RUNNER_TEMP/star-recovery/parent"
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          bash -n scripts/ci-linux-rollback-rehearsal.sh
+          node --check scripts/ci-cloudsea-synthetic-forecast.cjs
+      - name: 核对三份源码并在封闭容器内演练
+        run: bash scripts/ci-linux-rollback-rehearsal.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/star-recovery
+          retention-days: 14
+          if-no-files-found: error
