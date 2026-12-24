@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
   pruneBatchDirectories,
   qualifyBatchDirectory,
   readActivePointer,
+  restoreActivePointer,
   sameDates,
   targetDates,
   validateActivePointer,
@@ -691,4 +692,17 @@ test("regional rows and catalogue placeholders are not evidence of full Fireglow
   assert.throws(() => validateFireglowTrial(receipt, CATALOGUE, snapshot, DATES[1], false), /mismatch/);
   snapshot.provenance.sourcesBySite.alpha = [];
   assert.throws(() => validateFireglowTrial(receipt, CATALOGUE, snapshot, date, false), /alpha/);
+});
+
+test("a failed pointer replacement leaves the target and unrelated files untouched", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "star-pointer-"));
+  try {
+    // A directory at the target forces a real, platform-independent rename failure.
+    await mkdir(path.join(root, "active.json"));
+    await writeFile(path.join(root, "keep.tmp"), "keep");
+    await assert.rejects(restoreActivePointer(root, '{"v":1}'));
+    assert.deepEqual((await readdir(root)).sort(), ["active.json", "keep.tmp"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

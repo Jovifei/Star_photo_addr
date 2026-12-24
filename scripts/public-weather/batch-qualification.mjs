@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -540,10 +540,21 @@ export async function validateActivePointer({ refreshRoot, now = Date.now(), fre
   return { valid: issues.length === 0, pointer, qualification, issues };
 }
 
+async function replacePointer(file, text) {
+  const temporary = path.join(path.dirname(file), `.active-${process.pid}-${randomUUID()}.tmp`);
+  const { writeFile, rename, unlink } = await import("node:fs/promises");
+  try {
+    await writeFile(temporary, text, { flag: "wx", flush: true });
+    await rename(temporary, file);
+  } catch (error) {
+    // Never remove a file that already existed or mask the original failure.
+    if (error.code !== "EEXIST") await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function writeActivePointer(refreshRoot, body) {
   const file = path.join(refreshRoot, "active.json");
-  const temporary = path.join(refreshRoot, `.active-${process.pid}-${Date.now()}.tmp`);
-  const { writeFile, rename } = await import("node:fs/promises");
   const old = await readActivePointer(refreshRoot);
   const previous = old?.batch && old.batch !== body.batch
     ? { batch: old.batch, dates: old.dates, activatedAt: old.activatedAt, digest: old.digest }
@@ -555,8 +566,7 @@ export async function writeActivePointer(refreshRoot, body) {
   }
   const digest = await batchDigest(refreshRoot, body.batch, body.dates);
   const encoded = JSON.stringify({ ...body, digest, previous });
-  await writeFile(temporary, encoded, { flag: "wx" });
-  await rename(temporary, file);
+  await replacePointer(file, encoded);
   const readBack = JSON.parse(await readFile(file, "utf8"));
   if (JSON.stringify(readBack) !== encoded) {
     throw new Error("活动指针读回不一致");
@@ -566,14 +576,12 @@ export async function writeActivePointer(refreshRoot, body) {
 
 export async function restoreActivePointer(refreshRoot, previousText) {
   const file = path.join(refreshRoot, "active.json");
-  const { writeFile, rename, unlink } = await import("node:fs/promises");
+  const { unlink } = await import("node:fs/promises");
   if (!previousText) {
     await unlink(file).catch(() => undefined);
     return;
   }
-  const temporary = path.join(refreshRoot, `.active-restore-${process.pid}-${Date.now()}.tmp`);
-  await writeFile(temporary, previousText, { flag: "wx" });
-  await rename(temporary, file);
+  await replacePointer(file, previousText);
 }
 
 /**
