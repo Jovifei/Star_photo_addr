@@ -32,6 +32,7 @@ python -B scripts/public-weather/verify_noaa_pressure.py --offline --input "E:/C
 python -B scripts/public-weather/verify_noaa_pressure.py --offline --humidity-only --input "$dl/capture-day.json" --input-sha256 a5ca53f7d24ed823dbf7a9703eaebeecbf6c6e12f61b0c81b1d1f6f9eae216a0 --run 2026-12-26T00:00:00Z --catalogue "$ev/catalogue.json" --archive "$dl/noaa" --report "$ev/replay-humidity"
 ```
 
+- 只有 `scope=catalogue-pressure` 且 `fullPressurePassed=true` 才通过 54 站全量验收。默认要求原始批与目录 54 个站点标识完全相同，17 个不同层、4 个变量、14 个有效时刻共 51,408 行。`passed` 只反映本次指定范围。`--site` 即使列出全部站点也属于选点核对，`--humidity-only` 只核湿度，两者均不得充当全量结果。
 - 指定 `--site cs-taizijian` 可只核对该点，默认核对目录所有站。原始资料是全球格点，单点不会减少同一时层的下载量。需要首次在线取证时才移去 `--offline`，使用全新下载目录，一次完整 14 时次约需 703 MB。本地断网复验缺分段时立即失败。
 - 固定 GFS 0.25° 同一网格、起报、有效时刻、层和变量。分取主文件与配套 B 文件，1000 hPa 高度独立取段。逐个复核 GRIB2 内部时标、方向与单位。比较位势高度 HGT 原值，保留 gpm 含义，不转换到几何高度。温度用 K 转 ℃。云量、相对湿度超出 0–100 的原始参考值不可用。
 - 先检查绝对误差 ≤ 0.5 / scale + 0.0001，再逐项重演 Float32 量化。要求报告中 `passed=true`、`codeMismatches={}`、对应站点每层恰有 56 个结果。仅湿度核查为 725 和 775 hPa 每层 14 个值，不能算作 17 层验收。核对清单及原始分段的摘要、时间、单位与有效值，不接受少行、重复时次或错位。

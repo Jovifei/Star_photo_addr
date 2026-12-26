@@ -135,6 +135,24 @@ def contract(batch, expected, sites, catalogue):
     return run, data, ids, steps
 
 
+def coverage(batch, catalogue, selected, humidity_only, levels):
+    ids = [site["id"] for site in catalogue["cloudSea"]]
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate catalogue id")
+    if selected is None:
+        if (len(ids) != 54 or batch.get("cloudSeaScope") != "catalogue" or
+                set(batch["cloudSea"]) != set(ids)):
+            raise ValueError("catalogue mode requires all 54 matching sites")
+    if humidity_only:
+        if tuple(levels) != (725, 775):
+            raise ValueError("humidity mode requires 725 and 775 hPa")
+    elif len(levels) != 17 or len(set(levels)) != 17 or len(FIELDS) != 4:
+        raise ValueError("expected 17 distinct pressure levels and four fields")
+    sites = ids if selected is None else selected
+    scope = ("catalogue" if selected is None else "selected") + ("-humidity" if humidity_only else "-pressure")
+    return sites, scope, len(sites) * (28 if humidity_only else 952)
+
+
 def audit(args):
     if codes is None:
         raise RuntimeError("This isolated audit requires the optional ecCodes Python bindings")
@@ -145,9 +163,9 @@ def audit(args):
         raise ValueError("input SHA mismatch")
     batch = json.loads(payload)
     catalogue = json.loads(args.catalogue.read_text("utf-8-sig"))
-    sites = args.site or [s["id"] for s in catalogue["cloudSea"]]
-    run, profiles, ids, steps = contract(batch, args.run, sites, catalogue)
     levels = (725, 775) if args.humidity_only else LEVELS
+    sites, scope, expected_rows = coverage(batch, catalogue, args.site, args.humidity_only, levels)
+    run, profiles, ids, steps = contract(batch, args.run, sites, catalogue)
     store = Archive(args.archive, offline=args.offline)
     files = store.fetch(run.strftime("%Y%m%d%H"), steps, levels, args.humidity_only)
     epsilon_only = Counter()
@@ -186,13 +204,17 @@ def audit(args):
             total.update(count)
             if count["equal"] + count["within-half-step"] != each or sum(count.values()) != each:
                 passed = False
-    report = dict(runAt=args.run, inputSha256=sha(payload), catalogueSha256=sha(args.catalogue.read_bytes()),
+    rows = sum(total.values())
+    passed = passed and rows == expected_rows
+    full = passed and scope == "catalogue-pressure" and rows == 51408
+    report = dict(scope=scope, siteCount=len(sites), validTimeCount=len(steps), expectedRows=expected_rows,
+                  rows=rows, fullPressurePassed=full, runAt=args.run, inputSha256=sha(payload), catalogueSha256=sha(args.catalogue.read_bytes()),
                   archive=assets, tableSha256=sha(table.read_bytes()), levels=list(levels), totals=total,
                   halfStepExtra=1e-4, epsilonOnlyBySite=epsilon_only, codeMismatches=code_mismatches,
                   bySite=results, ecCodes=codes.codes_get_api_version(), passed=passed,
                   requests=store.requests, retries=store.retries, bytes=store.bytes)
     (args.report / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"Pass: {passed}, totals: {dict(total)}")
+    print(f"Scope: {scope}, pass: {passed}, rows: {rows}/{expected_rows}, full 17-layer audit: {full}, totals: {dict(total)}")
     return passed
 
 

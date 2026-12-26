@@ -75,6 +75,36 @@ class PressureAudit(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.contract({**batch, **mod}, ISSUE, ["a"], catalogue)
 
+    def test_only_full_catalogue_can_claim_all_pressure_values(self):
+        ids = [f"site{i}" for i in range(54)]
+        catalogue = {"cloudSea": [{"id": name} for name in ids]}
+        batch = dict(cloudSeaScope="catalogue", cloudSea=dict.fromkeys(ids))
+        self.assertEqual(audit.coverage(batch, catalogue, None, False, audit.LEVELS),
+                         (ids, "catalogue-pressure", 51408))
+        self.assertEqual(audit.coverage(batch, catalogue, None, True, (725, 775))[1:],
+                         ("catalogue-humidity", 1512))
+        for subset in [ids[:1], ids]:
+            self.assertEqual(audit.coverage(batch, catalogue, subset, False, audit.LEVELS),
+                             (subset, "selected-pressure", 952 * len(subset)))
+
+    def test_partial_directory_wrong_ids_and_level_count_fail_closed(self):
+        ids = list(map(str, range(54)))
+        catalogue = {"cloudSea": [{"id": name} for name in ids]}
+        batch = dict(cloudSeaScope="catalogue", cloudSea=dict.fromkeys(ids))
+        for names in [ids[:-1], ids[:-1] + ["wrong"], ids + ["extra"]]:
+            with self.assertRaises(ValueError):
+                audit.coverage(dict(batch, cloudSea=dict.fromkeys(names)), catalogue, None, False, audit.LEVELS)
+        for names in [ids[:-1], ids[:-1] + [ids[0]]]:
+            with self.assertRaises(ValueError):
+                audit.coverage(batch, {"cloudSea": [{"id": name} for name in names]}, None, False, audit.LEVELS)
+        with self.assertRaises(ValueError):
+            audit.coverage(dict(batch, cloudSeaScope="tile"), catalogue, None, False, audit.LEVELS)
+        for levels in [audit.LEVELS[1:], (500,) * 17]:
+            with self.assertRaises(ValueError):
+                audit.coverage(batch, catalogue, None, False, levels)
+        with self.assertRaises(ValueError):
+            audit.coverage(batch, catalogue, None, True, (725,))
+
     def test_exact_float32_codes(self):
         self.assertEqual(audit.quantize(100, ENCODING[1], "%"), 100.5128173828125)
         self.assertEqual(audit.quantize(100, 0.925000011920929, "%"), 100.54054260253906)
