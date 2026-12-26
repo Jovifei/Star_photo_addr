@@ -18,3 +18,21 @@
 只在独立目录执行第 2 步，额外传 `--all-fireglow`，与 `--tile` 互斥。试验与默认区域刷新使用不同的输入文件、空状态目录和端口。云海与火烧云共用一份起报和资源预算。每个火烧云点只取低中高云量及降水，不能用页面上的目录行数代替实际覆盖。
 
 第 3 步验证火烧云目录、格点和两日逐时必需值。核对回执中的 `fireglowScope=catalogue`、目录数量及哈希。启动第 4 步预览时省略备用端口和写入目录。只读预览逐站核验来源与时次，快照的 `X-Star-Fireglow-Scope` 为 `catalogue`，批号以 `catalogue-` 开头。可写启动会拒绝此试验批。不得据此替换默认区域刷新、托管来源或开启自动切源。
+
+## NOAA 原始 GRIB2 手动直证
+
+此工具在本地只读核对已保存的公开批次。不会写入活动指针、启动预览、触发网页刷新或修改评分。只在明确指定的下载目录缓存 [NOAA GFS 开放档案](https://registry.opendata.aws/noaa-gfs-bdp-pds/)，另在全新目录写出 `pressure.csv` 与 `report.json`。复用同仓 `scripts/research/cloudsea_grib_b.py` 的清单规划与消息校验。除既有 Python 依赖外，仅这个命令需要 ecCodes 及 Python 绑定，本次用 2.51.0。不要安装到生产镜像。
+
+用原始数据交接回执取得预期 SHA256 和 UTC 起报，保留原目录和目录清单。不要拿临时下载结果自己的摘要充当预期值。下例为本次固定证据的 PowerShell 离线复核，运行前需选定上述隔离 Python 环境并位于对应工作树。换一个输出目录即可再次复验。
+
+```powershell
+$ev = 'E:/AI_Tools/Codex/tmp/star-standby-20261226'
+$dl = 'E:/Claude_allow/Download/Codex/star-standby-20261226'
+python -B scripts/public-weather/verify_noaa_pressure.py --offline --input "E:/Claude_allow/Download/Codex/star-20261224-0839/run4.json" --input-sha256 649e4790b17cb41fbbd39082ab79edb149799a1a18892810fc84d77f120c10eb --run 2026-12-24T06:00:00Z --catalogue "$ev/catalogue.json" --archive "$dl/noaa" --report "$ev/replay-run4"
+python -B scripts/public-weather/verify_noaa_pressure.py --offline --humidity-only --input "$dl/capture-day.json" --input-sha256 a5ca53f7d24ed823dbf7a9703eaebeecbf6c6e12f61b0c81b1d1f6f9eae216a0 --run 2026-12-26T00:00:00Z --catalogue "$ev/catalogue.json" --archive "$dl/noaa" --report "$ev/replay-humidity"
+```
+
+- 指定 `--site cs-taizijian` 可只核对该点，默认核对目录所有站。原始资料是全球格点，单点不会减少同一时层的下载量。需要首次在线取证时才移去 `--offline`，使用全新下载目录，一次完整 14 时次约需 703 MB。本地断网复验缺分段时立即失败。
+- 固定 GFS 0.25° 同一网格、起报、有效时刻、层和变量。分取主文件与配套 B 文件，1000 hPa 高度独立取段。逐个复核 GRIB2 内部时标、方向与单位。比较位势高度 HGT 原值，保留 gpm 含义，不转换到几何高度。温度用 K 转 ℃。云量、相对湿度超出 0–100 的原始参考值不可用。
+- 先检查绝对误差 ≤ 0.5 / scale + 0.0001，再逐项重演 Float32 量化。要求报告中 `passed=true`、`codeMismatches={}`、对应站点每层恰有 56 个结果。仅湿度核查为 725 和 775 hPa 每层 14 个值，不能算作 17 层验收。核对清单及原始分段的摘要、时间、单位与有效值，不接受少行、重复时次或错位。
+- 普通托管 API 缺少明确起报时，即便日期和格点吻合，也不允许把外部读数拼进原快照。只使用整批资格检查已过的手动预览，保留供方原值和纠正台账。
