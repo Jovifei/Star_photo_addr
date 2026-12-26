@@ -47,11 +47,6 @@ function validateLocation(location: Coordinates): void {
   }
 }
 
-export function candidateForecastKey(location: Coordinates, model: ForecastModel, days = 14): string {
-  validateLocation(location);
-  return `${model}|${normalizedDays(days, model)}|${Number(location.latitude.toFixed(6))}|${Number(location.longitude.toFixed(6))}`;
-}
-
 function batchKey(locations: CandidateForecastLocation[], model: ForecastModel, days: number): string {
   return `${model}|${days}|${JSON.stringify(locations.map(({ id, latitude, longitude }) => ({
     id,

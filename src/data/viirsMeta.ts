@@ -22,16 +22,6 @@ export const BORTLE_CLASSES: BortleClass[] = [
   { level: 9, name: "城市中心天空", color: "#F2F2F2", lowerBoundMpsas: 0 },
 ];
 
-export const DISPLAY_COLORS: string[] = [
-  "#000000", "#222222", "#143072", "#105715", "#FD9650",
-  "#FC5A49", "#FC998A", "#A0A0A0", "#F2F2F2",
-];
-
-export const DISPLAY_NAMES: string[] = [
-  "极佳暗空", "典型暗空", "乡村天空", "乡村—郊区过渡", "郊区天空",
-  "明亮郊区天空", "郊区—城市过渡", "城市天空", "城市中心天空",
-];
-
 /** XYZ webp tile layer configuration (value tiles only at z=8). */
 export const VIIRS_WEB_LAYER = {
   type: "xyz-webp-bortle-equivalent-soft-bands",

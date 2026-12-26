@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import { cloudFailureNotice, weatherLimitLabel } from "@/lib/topicRequestPolicy";
 import BasemapPreview from "@/components/BasemapPreview";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -252,12 +253,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     const deadline = now + (Number.isFinite(duration) ? Math.max(1_000, duration) : 60_000);
     if (deadline > retryAtRef.current) {
       retryAtRef.current = deadline;
-      const source = response.headers.get("X-Weather-Limit-Source");
-      cooldownLabel.current = source === "local-storage" ? "本地取数记录暂不可用"
-        : source === "local-budget" ? "本地取数额度冷却中"
-        : source === "local-queue" ? "本地取数队列繁忙"
-        : source === "local-refresh" ? "本地刷新冷却中"
-        : "供应商冷却中";
+      cooldownLabel.current = weatherLimitLabel(response.headers) ?? "供应商冷却中";
       setRetryAt(deadline);
       setCooldownNotice(cooldownLabel.current);
     }
@@ -501,7 +497,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             continue;
           }
           const { snapshot, error } = result;
-          const diagnostics = [error, snapshot.refreshError]
+          const diagnostics = [error, snapshot.refreshError, cloudFailureNotice(snapshot)]
             .flatMap(message => message?.split("；") ?? [])
             .map(message => displaySnapshotError(message.trim()))
             .flatMap(message => {

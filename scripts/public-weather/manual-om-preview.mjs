@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createServer, request } from "node:http";
 import { access, mkdir, readFile } from "node:fs/promises";
 import { isIPv4 } from "node:net";
@@ -6,12 +7,15 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createManualPublicRefresh } from "./manual-om-refresh.mjs";
 import {
+  PUBLIC_BATCH_RETENTION,
+  qualifyBatchDirectory,
   qualificationMessage,
   readActivePointer,
   restoreActivePointer,
   sameDates,
   targetDates,
   validateActivePointer,
+  validateFireglowTrial,
   writeActivePointer,
 } from "./batch-qualification.mjs";
 
@@ -145,6 +149,7 @@ async function activate(state, batch, qualification) {
     next.child.kill();
     throw error;
   }
+  next.dates = qualification.dates;
   const previous = active;
   active = next;
   previous.retired = true;
@@ -152,6 +157,7 @@ async function activate(state, batch, qualification) {
 }
 
 let manual = null;
+let fullTrial = false;
 const proxy = createServer((incoming, outgoing) => {
   const backend = active;
   let url;
@@ -169,6 +175,11 @@ const proxy = createServer((incoming, outgoing) => {
   if (!["GET", "HEAD"].includes(incoming.method)) return outgoing.writeHead(405).end();
   const snapshot = snapshots.has(url.pathname);
   if (snapshot) {
+    if (!sameDates(backend.dates, targetDates()) || !backend.dates.includes(url.searchParams.get("date"))) {
+      outgoing.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" });
+      outgoing.end(JSON.stringify({ error: "该日期无合格批次，请更新数据" }));
+      return;
+    }
     url.searchParams.delete("refresh");
     url.searchParams.set("cache_only", "1");
     if (url.pathname.includes("cloudsea")) url.searchParams.set("allow_partial", "1");
@@ -183,6 +194,7 @@ const proxy = createServer((incoming, outgoing) => {
     if (snapshot) {
       headers["cache-control"] = "no-store";
       headers["x-star-weather-batch"] = backend.batch;
+      if (fullTrial) headers["x-star-fireglow-scope"] = "catalogue";
     }
     outgoing.writeHead(response.statusCode, headers);
     response.pipe(outgoing);
@@ -218,19 +230,49 @@ proxy.on("error", (error) => {
 try {
   let seed = statePath;
   let batch = "initial";
+  const expected = JSON.parse(execFileSync(process.execPath, [
+    fileURLToPath(new URL("adapter.mjs", import.meta.url)), "catalogue", "-",
+  ], { encoding: "utf8", windowsHide: true }));
+  const previous = process.env.STARPHOTO_RESTORE_PREVIOUS === "1";
+  if (previous && !refreshRoot) throw new Error("恢复上一批需要指定写入目录");
+  let selected;
   if (refreshRoot) {
     await mkdir(refreshRoot, { recursive: true });
-    const validation = await validateActivePointer({ refreshRoot, now: Date.now() });
+    const validation = await validateActivePointer({
+      refreshRoot, previous, expectedCatalogue: expected.cloudSea, scoreVersion: expected.scoreVersion,
+    });
     if (!validation.valid) {
       throw new Error("活动公开天气批次未通过启用资格校验：" + validation.issues.slice(0, 4).join("；"));
     }
     if (validation.pointer) {
+      selected = validation;
       batch = validation.pointer.batch;
       seed = resolve(refreshRoot, batch, "state");
     }
   }
+  const dates = targetDates();
+  const qualification = selected?.qualification ?? await qualifyBatchDirectory({
+    batchDir: seed, stateDir: seed, catalogue: expected.cloudSea, dates, freshMs: PUBLIC_BATCH_RETENTION.maxAgeMs,
+  });
+  if (!qualification.qualified || qualification.summary.contract.scoreVersion !== expected.scoreVersion) {
+    throw new Error("初始批次不合格或评分版本不符：" + qualificationMessage(qualification));
+  }
+  fullTrial = (qualification.receipt.fireglowScope ?? "regional") !== "regional";
+  if (fullTrial) {
+    batch = "catalogue-" + qualification.receipt.fetchedAt;
+    for (const date of dates) {
+      const fire = JSON.parse(await readFile(resolve(seed, "observing", "fireglow-source-v2-" + date + "-gfs.json"), "utf8"));
+      validateFireglowTrial(qualification.receipt, expected.fireglow, fire, date, Boolean(refreshRoot));
+    }
+  }
   active = await startBackend(seed, internalPort, batch);
-  manual = refreshRoot ? createManualPublicRefresh(refreshRoot, publicOrigin, activate, { initialBatch: batch }) : null;
+  await verifyBackendBatch(active, dates, qualification.summary.contract);
+  if (!sameDates(dates, targetDates())) throw new Error("启动时已跨上海午夜");
+  active.dates = dates;
+  if (previous) await writeActivePointer(refreshRoot, selected.pointer);
+  manual = refreshRoot ? createManualPublicRefresh(refreshRoot, publicOrigin, activate, {
+    readers: () => [...backends].filter(backend => backend.readers > 0).map(backend => backend.batch),
+  }) : null;
   proxy.listen(Number(externalPort), host, () => console.log("Manual Open-Meteo AWS preview " + publicOrigin + " " + candidate));
 } catch (error) {
   shutdown();

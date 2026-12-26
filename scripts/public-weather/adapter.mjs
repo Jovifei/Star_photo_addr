@@ -1,5 +1,6 @@
 
 import { createRequire } from "node:module";
+import { inspectFireglowScope } from "./batch-qualification.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -43,16 +44,22 @@ try {
   const [command, inputArg, outputArg] = process.argv.slice(2);
   if (command === "catalogue") {
     if (!inputArg) throw new Error("Usage: node adapter.mjs catalogue <new-output.json>");
-    const output = resolve(inputArg);
-    await writeFile(output, JSON.stringify({
+    const catalogue = {
       cloudSea: CLOUD_SEA_SITES.map(({ id, latitude, longitude }) => ({ id, latitude, longitude })),
       fireglow: OBSERVING_SITES.map(({ id, latitude, longitude }) => ({ id, latitude, longitude })),
-    }, null, 2), { flag: "wx" });
-    console.log(JSON.stringify({ output, cloudSea: CLOUD_SEA_SITES.length, fireglow: OBSERVING_SITES.length }));
+    };
+    if (inputArg === "-") {
+      console.log(JSON.stringify({ ...catalogue, scoreVersion: CLOUD_SEA_SCORE_VERSION }));
+    } else {
+      const output = resolve(inputArg);
+      await writeFile(output, JSON.stringify(catalogue, null, 2), { flag: "wx" });
+      console.log(JSON.stringify({ output, cloudSea: CLOUD_SEA_SITES.length, fireglow: OBSERVING_SITES.length }));
+    }
   } else if (command === "generate") {
     if (!inputArg || !outputArg) throw new Error("Usage: node adapter.mjs generate <batch.json> <empty-output-directory>");
     const batch = JSON.parse(await readFile(resolve(inputArg), "utf8"));
     if (batch.version !== 1 || batch.source !== "open-meteo-s3" || batch.model !== "gfs") throw new Error("Unknown source identity");
+    const fireScope = inspectFireglowScope(batch, OBSERVING_SITES);
     const cloudSiteCount = Object.keys(batch.cloudSea ?? {}).length;
     if (batch.cloudSeaScope === "catalogue" &&
         (cloudSiteCount !== CLOUD_SEA_SITES.length || CLOUD_SEA_SITES.some(({ id }) => !batch.cloudSea[id]))) {
@@ -283,6 +290,10 @@ try {
         if (!grid) continue;
         if (grid.providerModel !== "ncep_gfs013") throw new Error("Fireglow domain identity mismatch " + site.id);
         const values = slice(checkGrid(grid, "fireglow", fireFields), date);
+        if (fireScope.fireglowScope === "catalogue" && fireFields.some(field =>
+          values[field].length !== 24 || !values[field].every(value => isValidProviderValue(field, value)))) {
+          throw new Error("Incomplete Fireglow field coverage " + site.id + " " + date);
+        }
         const fetchedAt = sourceTime(grid);
         if (Date.now() - Date.parse(fetchedAt) > FIRE_GLOW_FRESH_MS) throw new Error("Fireglow source acquisition is expired " + site.id);
         records[site.id] = { hourly: { ...values, time }, status: "available", fetchedAt, model: "gfs",
@@ -358,7 +369,7 @@ try {
       ["surface", "pressure"].filter((type) => site[type].elevation === -999).map((type) => ({ siteId, type, raw: -999, adjusted: 0 })));
     const receipt = { input: resolve(inputArg), runAt: batch.runAt, fetchedAt: batch.fetchedAt,
       completedAt: batch.completedAt, source: batch.source, model: batch.model, dates: batch.dates,
-      cloudSiteCount, catalogueSize: CLOUD_SEA_SITES.length, catalogueHash, contract,
+      ...fireScope, cloudSiteCount, catalogueSize: CLOUD_SEA_SITES.length, catalogueHash, contract,
       referenceByDomain: batch.referenceByDomain, surfaceEncoding: batch.surfaceEncoding,
       pressureEncoding: batch.pressureEncoding, sourceObjects: objects, limits: batch.limits,
       traffic: batch.traffic, backoffs: Array.isArray(batch.backoffs) ? batch.backoffs : [],

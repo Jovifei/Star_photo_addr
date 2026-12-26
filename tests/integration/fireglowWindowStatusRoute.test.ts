@@ -48,6 +48,27 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("fireglow weather outcomes through the real scorer and route", () => {
+  it("shares an in-flight manual refresh and only applies cooldown after completion", async () => {
+    const { GET } = await import("@/app/api/fireglow/snapshot/route");
+    const responses = await Promise.all([GET(request("&refresh=1")), GET(request("&refresh=1"))]);
+    expect(state.calls).toBe(1);
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+      expect(response.headers.get("X-Fireglow-Cache")).toBe("forced-fresh");
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+    }
+    expect((await GET(request("&refresh=1"))).headers.get("X-Fireglow-Cache")).toBe("refresh-cooldown");
+    expect(state.calls).toBe(1);
+  });
+
+  it("does not relabel a concurrent ordinary read as a manual refresh", async () => {
+    const { GET } = await import("@/app/api/fireglow/snapshot/route");
+    const [ordinary, manual] = await Promise.all([GET(request()), GET(request("&refresh=1"))]);
+    expect(ordinary.status).toBe(200);
+    expect(manual.headers.get("X-Fireglow-Cache")).toBe("forced-fresh");
+    expect(state.calls).toBe(2);
+  });
+
   it("returns and caches rain-only outcomes without inventing scores or repeating provider calls", async () => {
     const { GET } = await import("@/app/api/fireglow/snapshot/route");
     const first = await GET(request());
@@ -80,6 +101,7 @@ describe("fireglow weather outcomes through the real scorer and route", () => {
     expect(state.calls).toBe(2);
     const cooldown = await GET(request("&refresh=1"));
     expect(cooldown.headers.get("x-fireglow-cache")).toBe("refresh-cooldown");
+    expect(cooldown.headers.get("X-Weather-Limit-Source")).toBe("local-refresh");
     expect((await cooldown.json()).stale).toBe(true);
     expect(state.calls).toBe(2);
   });

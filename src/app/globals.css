@@ -979,79 +979,6 @@
   background: #0c2a33;
 }
 
-/* ---------- Recommendation page (v2) ---------- */
-
-/* Recommendation markers */
-.recommendation-marker-dot {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--amber);
-  border: 2px solid var(--text);
-  box-shadow: 0 0 8px rgba(212, 178, 115, 0.6);
-  cursor: pointer;
-  transition: transform var(--transition);
-}
-.recommendation-marker-dot:hover {
-  transform: scale(1.3);
-}
-
-/* Recommendation popup card */
-.recommendation-card {
-  padding: 4px;
-  min-width: 220px;
-}
-.recommendation-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-.recommendation-card-head strong {
-  font-size: 15px;
-  color: var(--text);
-}
-.recommendation-card-meta {
-  font-size: 11px;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  margin-bottom: 8px;
-}
-.recommendation-card-reason {
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.6;
-  margin: 8px 0;
-}
-.recommendation-card-season {
-  font-size: 12px;
-  color: var(--text);
-  margin-top: 4px;
-}
-.recommendation-card-label {
-  color: var(--muted);
-  font-size: 11px;
-}
-.recommendation-card-button {
-  display: block;
-  width: 100%;
-  margin-top: 12px;
-  padding: 8px 12px;
-  border: 1px solid var(--green);
-  background: #0c2a33;
-  color: var(--green-soft);
-  font-size: 13px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  text-align: center;
-  transition: all var(--transition);
-}
-.recommendation-card-button:hover {
-  background: #103d49;
-  border-color: var(--green-soft);
-}
-
 /* Leaflet popup dark theme overrides */
 .leaflet-popup-content-wrapper {
   background: linear-gradient(180deg, #06141b, #04101a) !important;
@@ -1573,47 +1500,7 @@
   }
 }
 
-/* 2026-08-22 P1: cross-product theme switch + global layer bar. */
-.forecast-theme-switch {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill, 999px);
-  background: rgba(2, 9, 14, 0.72);
-}
-.forecast-theme-switch button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 0 12px;
-  border: none;
-  border-radius: var(--radius-pill, 999px);
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-  transition: color var(--transition), background-color var(--transition), box-shadow var(--transition);
-}
-.forecast-theme-switch button:hover {
-  color: var(--text);
-}
-.forecast-theme-switch button.active {
-  color: #02070b;
-  background: var(--green, #79cfe2);
-  box-shadow: 0 6px 16px rgba(121, 207, 226, 0.18);
-}
-.forecast-theme-switch.theme-cloud button.active {
-  background: var(--amber, #d4b273);
-  box-shadow: 0 6px 16px rgba(212, 178, 115, 0.2);
-}
-.forecast-theme-switch.compact button {
-  min-height: 26px;
-  padding: 0 9px;
-  font-size: 11px;
-}
+/* Global layer bar. */
 
 .map-layer-bar {
   position: absolute;
@@ -1686,15 +1573,6 @@
   }
 }
 
-/* Theme switch lives under the global layer bar on the map. */
-.map-viewport > .forecast-theme-switch {
-  position: absolute;
-  top: 116px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 920;
-}
-
 /* 选址模式的本底档案块：按 Bortle 级的全国点位静态分布。 */
 
 /* 2026-08-23 mobile pass: 手机端去重叠——顶部一条图层带，大面板纵向堆叠可滚，
@@ -1712,8 +1590,6 @@
     scrollbar-width: none;
   }
   .map-layer-bar::-webkit-scrollbar { display: none; }
-
-  .map-viewport > .forecast-theme-switch { display: none; }
 
   .map-headline { top: 12px; left: 12px; max-width: calc(100vw - 24px); }
   .headline-capsule { font-size: 11px; padding: 4px 10px; gap: 6px; }
@@ -1734,15 +1610,11 @@
   .map-stage:has(.cloud-timeline) .cloud-control {
     top: calc(100px + min(30dvh, 244px) + 12px);
   }
-
-  /* 详情抽屉打开时云量面板让位（既有规则在窄屏的兜底）。 */
-  .map-panel-manager { top: 10px; right: 12px; }
 }
 
 /* 折叠态：只保留标题行（含计数与切换钮），桌面/手机通用。 */
 
 @media (max-width: 768px) {
-  .map-panel-manager { display: none; }
   /* 折叠后的观星地点只剩标题条，云量面板顺势上移。 */
   .map-stage:has(.observing-map-control[data-collapsed="true"]) .cloud-control {
     top: 148px;

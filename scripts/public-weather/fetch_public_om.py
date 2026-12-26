@@ -12,6 +12,7 @@ import time as monotonic
 
 from omfiles import OmFileReader
 import requests
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
 BUCKET = "https://openmeteo.s3.amazonaws.com"
 SURFACE = "ncep_gfs013"
@@ -122,6 +123,10 @@ class TrafficBudget:
         }
 
 
+class IncompleteBody(RuntimeError):
+    """HTTP status was accepted, but the response body was cut short."""
+
+
 class OpenDataReader:
     """OM files are accessed with bounded HTTP Range, never by downloading full grids."""
 
@@ -137,7 +142,7 @@ class OpenDataReader:
     def __exit__(self, *_):
         self.session.close()
 
-    def request(self, method, url, *, size=0, ranged=False, headers=None, timeout=(6, 18)):
+    def request(self, method, url, *, size=0, ranged=False, headers=None, timeout=(6, 18), consume=None):
         """Retry transient source failures with provider-directed backoff inside the budget."""
         last_error = None
         for attempt in range(RETRY_ATTEMPTS):
@@ -155,13 +160,20 @@ class OpenDataReader:
                     method, url, headers=headers or {}, timeout=timeout,
                     allow_redirects=False, stream=True,
                 )
-            except requests.RequestException as error:
+                status = response.status_code
+                if status not in TRANSIENT_STATUS:
+                    if consume is None:
+                        return response
+                    # stream=True only reads headers. Keep the bounded body read
+                    # inside the same retry and traffic budget as the request.
+                    with response:
+                        return consume(response)
+            except requests.HTTPError:
+                raise
+            except (requests.RequestException, ProtocolError, ReadTimeoutError, IncompleteBody) as error:
                 last_error = error
                 reason = type(error).__name__
             else:
-                status = response.status_code
-                if status not in TRANSIENT_STATUS:
-                    return response
                 retry_after = response.headers.get("Retry-After")
                 response.close()
                 last_error = RuntimeError(f"Open Data transient status {status}")
@@ -185,15 +197,20 @@ class OpenDataReader:
         raise last_error if last_error else RuntimeError("Open Data request failed")
 
     def json(self, url):
-        with self.request("GET", url, timeout=(6, 18)) as response:
+        def read_metadata(response):
             response.raise_for_status()
             if response.status_code != 200:
                 raise RuntimeError("Unexpected metadata response")
             data = response.raw.read(262_145)
             if len(data) > 262_144:
                 raise RuntimeError("Open Data metadata exceeds the limit")
+            length = response.headers.get("Content-Length")
+            if length is not None and len(data) != int(length):
+                raise IncompleteBody("Incomplete Open Data metadata")
             self.budget.note_object(url, len(data), response.headers.get("ETag"))
             return json.loads(data)
+
+        return self.request("GET", url, consume=read_metadata)
 
     def size(self, path):
         if path not in self.objects:
@@ -235,14 +252,21 @@ class OpenDataReader:
     def download_range(self, path, start, end):
         total, etag = self.objects[path]
         headers = {"Range": f"bytes={start}-{end - 1}", "If-Match": etag, "Accept-Encoding": "identity"}
-        with self.request("GET", path, size=end - start, ranged=True, headers=headers, timeout=(6, 18)) as response:
+
+        def read_range(response):
+            if response.headers.get("ETag") != etag:
+                raise RuntimeError("Open Data range object changed")
             if response.status_code != 206 or response.headers.get("Content-Range") != f"bytes {start}-{end - 1}/{total}":
                 raise RuntimeError(f"Open Data range rejected ({response.status_code})")
             body = response.raw.read(end - start + 1)
-            if len(body) != end - start:
-                raise RuntimeError("Incomplete Open Data range")
+            if len(body) < end - start:
+                raise IncompleteBody("Incomplete Open Data range")
+            if len(body) > end - start:
+                raise RuntimeError("Oversized Open Data range")
             self.budget.note_range(path, end - start)
             return body
+
+        return self.request("GET", path, size=end - start, ranged=True, headers=headers, consume=read_range)
 
 
 def retry_after_seconds(value):
@@ -286,11 +310,15 @@ def tile(point):
     return point[0] // 20, point[1] // 20
 
 
-def select_sites(catalogue, chosen_tile):
+def select_sites(catalogue, chosen_tile, *, all_fireglow=False):
     cloud = catalogue["cloudSea"]
     fire = catalogue["fireglow"]
     if not cloud or len({site["id"] for site in cloud}) != len(cloud):
         raise ValueError("CloudSea catalogue must contain unique sites")
+    if all_fireglow:
+        if chosen_tile is not None or not fire or len({site["id"] for site in fire}) != len(fire):
+            raise ValueError("Full Fireglow needs a unique catalogue and no regional tile")
+        return cloud, fire, None
     available = Counter(tile(grid_point(site, PRESSURE)) for site in cloud)
     selected = chosen_tile or list(available.most_common(1)[0][0])
     if chosen_tile is not None:
@@ -395,13 +423,16 @@ def main():
     parser.add_argument("--date", action="append", required=True, type=date.fromisoformat)
     parser.add_argument("--tile", nargs=2, type=int, metavar=("ROW", "COLUMN"),
                         help="restrict to one diagnostic GFS025 20-cell tile; by default all CloudSea sites are fetched")
+    parser.add_argument("--all-fireglow", action="store_true",
+                        help="diagnose the complete Fireglow catalogue in a separate offline batch")
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir():
         raise ValueError("Provide a new output path inside an existing isolated directory")
     days = sorted(set(args.date))
     if len(days) != 2 or (days[-1] - days[0]).days != 1:
         raise ValueError("Two consecutive Shanghai dates are required")
-    cloud, fire, selected = select_sites(json.loads(args.catalogue.read_text(encoding="utf-8-sig")), args.tile)
+    cloud, fire, selected = select_sites(json.loads(args.catalogue.read_text(encoding="utf-8-sig")),
+                                         args.tile, all_fireglow=args.all_fireglow)
     budget = TrafficBudget()
     started = datetime.now(timezone.utc)
     times = [datetime.combine(day, time(hour), SHANGHAI).astimezone(timezone.utc) for day in days for hour in range(24)]
@@ -431,11 +462,17 @@ def main():
     if timeline[start:stop] != times:
         raise RuntimeError("Native GFS surface run has missing or non-hourly valid times")
     pressure_points = sorted({grid_point(site, PRESSURE) for site in cloud})
+    cloud_points = sorted({grid_point(site, SURFACE) for site in cloud})
     surface_points = sorted({grid_point(site, SURFACE) for site in (*cloud, *fire)})
     scope = "regional" if args.tile else "catalogue"
-    print(f"Public GFS run {utc_text(reference)}; CloudSea {scope}, {len(cloud)} sites/{len(pressure_points)} grid points; fireglow {len(fire)} sites in {selected}", flush=True)
+    area = "catalogue" if args.all_fireglow else selected
+    print(f"Public GFS run {utc_text(reference)}; CloudSea {scope}, {len(cloud)} sites/{len(pressure_points)} grid points; fireglow {len(fire)} sites in {area}", flush=True)
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        surface_jobs = {pool.submit(read_surface, name, surface_path, surface_points, slice(start, stop), budget): name
+        # Wind and humidity are only consumed by CloudSea. Preserve the
+        # existing regional path and expand only the four shared variables.
+        surface_jobs = {pool.submit(read_surface, name, surface_path,
+                                    cloud_points if args.all_fireglow and name not in SHARED_FIELDS else surface_points,
+                                    slice(start, stop), budget): name
                         for name in SURFACE_FIELDS}
         terrain_p = pool.submit(read_terrain, PRESSURE, pressure_points, budget)
         terrain_s = pool.submit(read_terrain, SURFACE, surface_points, budget)
@@ -480,6 +517,7 @@ def main():
         "dates": [day.isoformat() for day in days],
         "times": [int(value.timestamp()) for value in times], "tile": selected,
         "cloudSeaScope": scope, "pressureEncoding": pressure_encoding,
+        "fireglowScope": "catalogue" if args.all_fireglow else "regional",
         "surfaceEncoding": surface_encoding,
         "referenceByDomain": {SURFACE: utc_text(references[SURFACE]), PRESSURE: utc_text(references[PRESSURE])},
         "sourceObjects": budget.object_report(),

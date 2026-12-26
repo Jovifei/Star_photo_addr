@@ -1,5 +1,5 @@
 import { snapshotTransport } from "@/lib/snapshotProvenance";
-import { currentOpenMeteoRateLimit, openMeteoRateLimitHeaders } from "@/lib/forecast";
+import { currentOpenMeteoRateLimit, OpenMeteoRateLimitError, openMeteoRateLimitHeaders } from "@/lib/forecast";
 import { DEFAULT_FORECAST_MODEL } from "@/lib/forecastPolicy";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getShanghaiDate } from "@/data/observingSites/catalog";
 import { buildFireGlowSnapshot, FIRE_GLOW_SCORE_VERSION } from "@/lib/fireglow";
 import { countFireGlowDataSites } from "@/lib/fireglowWindowStatus";
-import { FIRE_GLOW_FRESH_MS, fireGlowSourceAgeMs } from "@/lib/fireglowQuality";
+import { FIRE_GLOW_FRESH_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceAgeMs } from "@/lib/fireglowQuality";
 import { PROVIDER_VALIDATION_VERSION } from "@/lib/providerWeatherIntegrity";
 import type { FireGlowSnapshot } from "@/lib/fireglow";
 import {
@@ -43,8 +43,18 @@ const TTL_MS = FIRE_GLOW_FRESH_MS;
 const TIMEOUT_MS = 120_000;
 /** Forced refreshes per date|model are throttled so page retries and the
  * worker cannot stampede the upstream quota. */
-const FORCE_REFRESH_COOLDOWN_MS = 60_000;
-const DISK_STALE_TTL_MS = 24 * 60 * 60_000;
+const RETENTION_MS = 6 * 60 * 60_000;
+
+// Compare input coverage, not just the number of sites with a positive forecast.
+// A real low score from a complete observation must not be replaced by an old high.
+function lostSourceSites(previous: FireGlowSnapshot | null | undefined, incoming: FireGlowSnapshot) {
+  const before = previous?.sourceQuality?.bySite;
+  const after = incoming.sourceQuality?.bySite;
+  if (!before || !after) return false;
+  return Object.entries(before).some(([id, record]) =>
+    (record?.status === "available" || record?.status === "stale") &&
+    after[id]?.status !== "available" && after[id]?.status !== "stale");
+}
 
 // This path is intentionally runtime-configurable because production mounts a
 // persistent volume at OBSERVING_SNAPSHOT_DIR. The turbopackIgnore annotations
@@ -63,11 +73,11 @@ function saveFireglowToDisk(date: string, model: string, snapshot: FireGlowSnaps
   try {
     const newCount = countFireGlowDataSites(snapshot);
     if (newCount === 0) return;
-    const existing = readFireglowFromDisk(date, model);
+    const existing = readUsableFireglowDiskSnapshot(date, model);
     const existingCount = countFireGlowDataSites(existing);
 
     // Snapshot armor: never overwrite valid disk snapshot with degraded/empty 429 results
-    if (existingCount > 0 && newCount < existingCount * 0.7) {
+    if (lostSourceSites(existing, snapshot) || (existingCount > 0 && newCount < existingCount * 0.7)) {
       return;
     }
 
@@ -111,13 +121,13 @@ function fireglowSnapshotAgeMs(snapshot: FireGlowSnapshot): number {
 
 function readUsableFireglowDiskSnapshot(date: string, model: string): FireGlowSnapshot | null {
   const snapshot = readFireglowFromDisk(date, model);
-  return snapshot && countFireGlowDataSites(snapshot) > 0 && Number.isFinite(Date.parse(snapshot.generatedAt)) && Math.max(0, Date.now() - Date.parse(snapshot.generatedAt)) <= DISK_STALE_TTL_MS
+  return snapshot && countFireGlowDataSites(snapshot) > 0 && fireglowSnapshotAgeMs(snapshot) <= RETENTION_MS
     ? snapshot
     : null;
 }
 
 const cache = new Map<string, { snapshot: FireGlowSnapshot; at: number }>();
-const inFlight = new Map<string, Promise<FireGlowSnapshot>>();
+const inFlight = new Map<string, { manual: boolean; promise: Promise<FireGlowSnapshot> }>();
 const lastForceAt = new Map<string, number>();
 const CACHE_MAX_ENTRIES = 32;
 
@@ -128,7 +138,7 @@ function rememberSnapshot(key: string, date: string, model: string, snapshot: Fi
   const existingCount = countFireGlowDataSites(existingMemory);
 
   // Keep existing memory snapshot if new one is mostly empty
-  if (existingCount > 0 && newCount < existingCount * 0.7) {
+  if (lostSourceSites(existingMemory, snapshot) || (existingCount > 0 && newCount < existingCount * 0.7)) {
     return;
   }
 
@@ -162,18 +172,21 @@ export async function GET(request: NextRequest) {
   }
 
   const key = `source-v2|${date}|${model}`;
+  const inMemory = cache.get(key);
+  if (inMemory && fireglowSnapshotAgeMs(inMemory.snapshot) > RETENTION_MS) cache.delete(key);
   const diskCached = readUsableFireglowDiskSnapshot(date, model);
   if (params.get("cache_only") === "1") {
     const retained = cache.get(key)?.snapshot ?? diskCached;
     if (!retained) return snapshotJson({ error: "cache-only-miss" }, { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "60", "X-Fireglow-Cache": "cache-only-miss" } });
     return snapshotJson(retained, { headers: { "Cache-Control": "no-store", "X-Fireglow-Cache": "cache-only" } });
   }
-  if (forceRefresh) {
+  const pending = inFlight.get(key);
+  if (forceRefresh && !pending?.manual) {
     const last = lastForceAt.get(key) ?? 0;
     const elapsed = Date.now() - last;
-    if (elapsed < FORCE_REFRESH_COOLDOWN_MS) {
+    if (elapsed < FIRE_GLOW_REFRESH_COOLDOWN_MS) {
       const localRetryAfterSeconds = Math.ceil(
-        (FORCE_REFRESH_COOLDOWN_MS - elapsed) / 1000,
+        (FIRE_GLOW_REFRESH_COOLDOWN_MS - elapsed) / 1000,
       );
       const cached = cache.get(key);
       const cooldownFallback = cached?.snapshot ?? diskCached;
@@ -185,6 +198,7 @@ export async function GET(request: NextRequest) {
               "Cache-Control": "no-store",
               "X-Fireglow-Cache": "refresh-cooldown",
               ...openMeteoRateLimitHeaders(localRetryAfterSeconds),
+              "X-Weather-Limit-Source": "local-refresh",
             },
           },
         );
@@ -197,6 +211,7 @@ export async function GET(request: NextRequest) {
             "Cache-Control": "no-store",
             "X-Fireglow-Cache": "refresh-cooldown",
             ...openMeteoRateLimitHeaders(localRetryAfterSeconds),
+            "X-Weather-Limit-Source": "local-refresh",
           },
         },
       );
@@ -226,9 +241,12 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  let activeTask = inFlight.get(key) ?? null;
+  let activeTask = forceRefresh && !pending?.manual ? undefined : pending?.promise;
   if (!activeTask) {
     activeTask = (async () => {
+      // A normal read may be satisfied by an old raw cache. Never present
+      // it as the user's refresh or race its write with the newer result.
+      if (pending) await pending.promise.catch(() => undefined);
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
       try {
@@ -250,9 +268,9 @@ export async function GET(request: NextRequest) {
         clearTimeout(timeout);
       }
     })();
-    inFlight.set(key, activeTask);
+    inFlight.set(key, { manual: forceRefresh, promise: activeTask });
     activeTask.finally(() => {
-      if (inFlight.get(key) === activeTask) inFlight.delete(key);
+      if (inFlight.get(key)?.promise === activeTask) inFlight.delete(key);
     }).catch(() => undefined);
   }
 
@@ -292,7 +310,13 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (diskCount > 0 && newCount < diskCount * 0.7) {
+    if (forceRefresh && snapshot.stale && diskFallback && diskCount > 0) {
+      return snapshotJson({ ...diskFallback, stale: true, refreshError: "部分原始天气更新失败，保留最近成功快照" }, {
+        headers: { "Cache-Control": "no-store", "X-Fireglow-Cache": "stale-fallback", ...openMeteoRateLimitHeaders() },
+      });
+    }
+
+    if (lostSourceSites(diskFallback, snapshot) || (diskCount > 0 && newCount < diskCount * 0.7)) {
       return snapshotJson(
         {
           ...diskFallback!,
@@ -312,12 +336,13 @@ export async function GET(request: NextRequest) {
     rememberSnapshot(key, date, model, snapshot);
     return snapshotJson(snapshot, {
       headers: {
-        "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=600",
-        "X-Fireglow-Cache": forceRefresh ? "forced-fresh" : "fresh",
+        "Cache-Control": forceRefresh || snapshot.stale ? "no-store" : "public, max-age=0, s-maxage=300, stale-while-revalidate=600",
+        "X-Fireglow-Cache": snapshot.stale ? "degraded" : forceRefresh ? "forced-fresh" : "fresh",
       },
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "火烧云上游请求失败";
+    const caught = error instanceof OpenMeteoRateLimitError ? error : undefined;
     const fallback = cache.get(key)?.snapshot ?? diskCached;
     if (fallback) {
       const timedOut =
@@ -334,7 +359,7 @@ export async function GET(request: NextRequest) {
         {
           headers: {
             "Cache-Control": "no-store",
-              ...openMeteoRateLimitHeaders(),
+            ...openMeteoRateLimitHeaders(null, caught),
             "X-Fireglow-Cache": "stale-fallback",
           },
         },
@@ -343,8 +368,10 @@ export async function GET(request: NextRequest) {
     const timedOut =
       error instanceof Error &&
       (error.name === "AbortError" || /aborted|timeout|超时/i.test(error.message));
-    const limit = currentOpenMeteoRateLimit();
-    if (limit) return snapshotJson({ error: limit.message }, { status: 429, headers: { "Cache-Control": "no-store", ...openMeteoRateLimitHeaders() } });
+    const limit = caught ?? currentOpenMeteoRateLimit();
+    if (limit) return snapshotJson({ error: limit.message }, {
+      status: 429, headers: { "Cache-Control": "no-store", ...openMeteoRateLimitHeaders(null, limit) },
+    });
     const providerMessage =
       error instanceof Error ? error.message : "火烧云上游请求失败";
     return snapshotJson(

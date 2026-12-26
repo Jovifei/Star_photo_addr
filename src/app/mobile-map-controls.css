@@ -225,7 +225,6 @@
      over older mobile positioning rules imported earlier. */
   .map-stage .mobile-map-panel-drawer .map-layer-bar,
   .map-stage .mobile-map-panel-drawer .map-view-actions,
-  .map-stage .mobile-map-panel-drawer .forecast-theme-switch,
   .map-stage .mobile-map-panel-drawer .map-legend,
   .map-stage .mobile-map-panel-drawer .map-boundary-status {
     position: static !important;
@@ -260,16 +259,6 @@
     border-left: 0;
     border-top: 1px solid var(--line);
     padding-top: 5px;
-  }
-
-  .map-stage .mobile-map-panel-drawer .forecast-theme-switch {
-    display: inline-flex !important;
-    justify-self: stretch;
-  }
-
-  .map-stage .mobile-map-panel-drawer .forecast-theme-switch button {
-    flex: 1 1 0;
-    justify-content: center;
   }
 
   .map-stage .mobile-map-panel-drawer .map-view-actions {

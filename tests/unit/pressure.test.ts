@@ -291,6 +291,20 @@ describe("pressure forecast batch", () => {
     expect(result.errors.bad).toContain("hourly");
   });
 
+  it("honours explicit batch ids and rejects duplicates before matching pressure to sites", async () => {
+    const locations = [
+      { id: "first", latitude: 30.1, longitude: 119.2 },
+      { id: "second", latitude: 30.2, longitude: 119.3 },
+    ];
+    const rows = [{ ...rawPressure(), location_id: 1, elevation: 701 }, { ...rawPressure(), location_id: 0, elevation: 702 }];
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(rows)));
+    const result = await fetchPressureForecastBatch(locations, "2026-09-08", undefined, "icon");
+    expect(result.data.first?.modelElevation).toBe(702);
+    expect(result.data.second?.modelElevation).toBe(701);
+    rows[0]!.location_id = 0;
+    await expect(fetchPressureForecastBatch(locations, "2026-09-08")).rejects.toThrow(/地点编号/);
+  });
+
   it("fails closed when upstream coordinate count does not match the request", async () => {
     vi.stubGlobal(
       "fetch",

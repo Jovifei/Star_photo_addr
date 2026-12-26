@@ -140,7 +140,26 @@ function lostWindowEvidence(before: CloudSeaWindowScore | undefined, after: Clou
   ));
 }
 
+// A bounded vocabulary is safe to expose. Never return upstream bodies or URLs.
+function failureCodes(errors: Record<string, string>) {
+  return Object.fromEntries(Object.entries(errors).map(([id, message]) => {
+    const code = message.includes("本地天气取数预算") ? "local-budget"
+      : message.includes("本地天气取数队列") ? "local-queue"
+      : message.includes("本地天气用量记录") ? "local-storage"
+      : message.includes("天气上游") && /限流|额度/.test(message) ? "provider-limit"
+      : /超时|timeout|abort/i.test(message) ? "timeout"
+      : /单位/.test(message) ? "unit"
+      : /地点编号|地点数量|个地点不匹配|坐标/.test(message) ? "identity"
+      : /时间轴|时区|目标日期/.test(message) ? "time-axis"
+      : /hourly|字段|可用层/.test(message) ? "field"
+      : "unknown";
+    return [id, code];
+  }));
+}
+
 function providerCoverageCause(errors: string[]): string {
+  if (errors.some(error => error.includes("本地天气取数预算"))) return "本地天气取数预算已满";
+  if (errors.some(error => error.includes("本地天气取数队列"))) return "本地天气取数队列繁忙";
   if (errors.some(error => error.includes("天气上游每日额度"))) return "天气供应商每日额度已用尽";
   if (errors.some(error => error.includes("天气上游限流"))) return "天气供应商限流";
   if (errors.some(error => /超时|timeout|abort/i.test(error))) return "天气接口部分批次超时";
@@ -277,6 +296,11 @@ async function fetchCloudSeaInputs(
     const [surfaceError] = failures;
     throw surfaceError ? new Error(surfaceError) : firstError instanceof Error ? firstError :
       new Error(Object.values(errors)[0] ?? "云海来源没有可用的地面天气");
+  }
+  if (requestLimit) {
+    for (const skipped of batches.slice(cursor)) {
+      for (const { id } of skipped) errors[id] = requestLimit.message;
+    }
   }
   return { data, errors, surface, surfaceErrors, requestLimit };
 }
@@ -470,7 +494,9 @@ export async function GET(request: NextRequest) {
           inputs.data,
           inputs.errors,
         );
-        const tagged = { ...snapshot, providerValidationVersion: PROVIDER_VALIDATION_VERSION,
+        const inputFailures = Object.keys(inputs.errors).length || Object.keys(inputs.surfaceErrors).length
+          ? { pressure: failureCodes(inputs.errors), surface: failureCodes(inputs.surfaceErrors) } : undefined;
+        const tagged = { ...snapshot, ...(inputFailures && { inputFailures }), providerValidationVersion: PROVIDER_VALIDATION_VERSION,
           provenance: snapshot.provenance ? { ...snapshot.provenance, sourcesBySite: Object.fromEntries(
             Object.entries(snapshot.provenance.sourcesBySite).map(([id, sources]) => [id,
               sources.map(source => ({ ...source, transport: "open-meteo-api", timeZone: "Asia/Shanghai" }))]),
@@ -496,6 +522,8 @@ export async function GET(request: NextRequest) {
             ...previous.snapshot,
             coverageFallback: {
               attemptedAt: tagged.generatedAt,
+              ...(inputFailures && { inputFailures }),
+              ...(tagged.pressureGaps && { pressureGaps: tagged.pressureGaps }),
               surfaceAvailableSites: coverage.surface?.availableSites ?? 0,
               pressureReceivedSites: coverage.pressure?.receivedSites ?? 0,
               pressureCompleteSites: coverage.pressure?.availableSites ?? 0,

@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { dataAgeMs } from "./forecastIntegrity";
-import { FIRE_GLOW_FRESH_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
+import { FIRE_GLOW_FRESH_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
 import {
   addFinderDays,
   FINDER_LOCATIONS,
@@ -263,7 +263,7 @@ export function buildFinderWeatherUrl(
 }
 
 const RAW_TTL_MS = 3 * 60 * 60_000;
-interface RawBatchCache { fetchedAt: string; forecasts: RawForecast[]; stale?: boolean; }
+interface RawBatchCache { fetchedAt: string; forecasts: RawForecast[]; stale?: boolean; manual?: true; }
 const rawBatchCache = new Map<string, RawBatchCache>();
 const rawBatchInFlight = new Map<string, Promise<RawBatchCache>>();
 const rawCacheDirectory = path.join(process.env.OBSERVING_SNAPSHOT_DIR || os.tmpdir(), "finder-raw-cache-v1");
@@ -293,17 +293,24 @@ async function cachedRawBatch(
   locations: FinderLocation[],
   dates: string[],
   window: FinderForecastWindow,
+  manual: boolean,
 ): Promise<RawBatchCache> {
   const key = createHash("sha256").update(url).digest("hex");
   const freshMs = window === "calendar-day" ? FIRE_GLOW_FRESH_MS : RAW_TTL_MS;
   const memory = rawBatchCache.get(key);
-  if (validRawCache(memory, locations, dates, window, freshMs)) return memory;
+  // A click bypasses ordinary hits. Its four-day response is shared by
+  // concurrent clients and the other dates during the same cooldown.
+  function reusable(value: unknown): value is RawBatchCache {
+    return validRawCache(value, locations, dates, window, manual ? FIRE_GLOW_REFRESH_COOLDOWN_MS : freshMs) &&
+      (!manual || value.manual === true);
+  }
+  if (reusable(memory)) return memory;
   let fallback: RawBatchCache | null = validRawCache(memory, locations, dates, window, 6 * 60 * 60_000) ? memory : null;
   const diskEnabled = process.env.NODE_ENV !== "test" || process.env.FINDER_ENABLE_DISK_CACHE === "1";
   if (diskEnabled) {
     try {
       const disk: unknown = JSON.parse(fs.readFileSync(path.join(rawCacheDirectory, `${key}.json`), "utf8"));
-      if (validRawCache(disk, locations, dates, window, freshMs)) { rawBatchCache.set(key, disk); return disk; }
+      if (reusable(disk)) { rawBatchCache.set(key, disk); return disk; }
       if (validRawCache(disk, locations, dates, window, 6 * 60 * 60_000)) fallback = disk;
     } catch { /* Optional persistence never supplies invalid data. */ }
   }
@@ -318,7 +325,8 @@ async function cachedRawBatch(
       throw new Error("Open-Meteo 返回 " + response.status + "：" + (body?.reason ?? "天气请求失败"));
     }
     const body = response.data;
-    const entry = { forecasts: Array.isArray(body) ? body : [body], fetchedAt: new Date().toISOString() } as RawBatchCache;
+    const entry = { forecasts: Array.isArray(body) ? body : [body], fetchedAt: new Date().toISOString(),
+      ...(manual && { manual: true }) } as RawBatchCache;
     // A provider may truncate the requested horizon. Such responses are still
     // validated by the caller for its requested dates, but never persisted.
     if (validRawCache(entry, locations, dates, window)) {
@@ -336,6 +344,7 @@ async function cachedRawBatch(
     }
     return entry;
   })().catch((error: unknown) => {
+    if (manual && error instanceof OpenMeteoRateLimitError) throw error;
     if (fallback && validRawCache(fallback, locations, dates, window, 6 * 60 * 60_000)) {
       return { ...fallback, stale: true };
     }
@@ -351,6 +360,7 @@ async function requestBatch(
   signal: AbortSignal,
   model: ForecastModel,
   window: FinderForecastWindow,
+  manual: boolean,
 ): Promise<BatchResult> {
   const today = getShanghaiDate();
   const start = [...dates, today].sort()[0]!;
@@ -364,7 +374,7 @@ async function requestBatch(
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const raw = await cachedRawBatch(url, locations, coverageDates, window);
+      const raw = await cachedRawBatch(url, locations, coverageDates, window, manual);
       const forecasts = raw.forecasts;
       if (forecasts.length !== locations.length) throw new Error("Open-Meteo 返回的地点数量与请求不匹配");
       forecasts.forEach(validateFinderRawForecast);
@@ -520,6 +530,7 @@ export async function fetchFinderWeatherRange(
     batches.push(FINDER_LOCATIONS.slice(index, index + BATCH_SIZE));
   }
   let cursor = 0;
+  let calendarLimit: OpenMeteoRateLimitError | undefined;
   const worker = async () => {
     while (cursor < batches.length) {
       const batchIndex = cursor;
@@ -527,12 +538,14 @@ export async function fetchFinderWeatherRange(
       const batch = batches[batchIndex];
       if (!batch) continue;
       try {
+        if (calendarLimit) throw calendarLimit;
         const batchResult = await requestBatch(
           batch,
           missingDates,
           signal,
           model,
           window,
+          forceRefresh && window === "calendar-day",
         );
         const { hourlyByDate, provenance } = batchResult;
         const sourceFetchedAt = provenance[0]?.sourceFetchedAt;
@@ -553,6 +566,11 @@ export async function fetchFinderWeatherRange(
         }
       } catch (error) {
         if (signal.aborted) throw error;
+        // Calendar-day callers need the typed cause, not a string reconstructed
+        // from an arbitrary failed site. Do not start more batches during a limit.
+        if (window === "calendar-day" && error instanceof OpenMeteoRateLimitError) {
+          if (!calendarLimit || error.retryAfterMs > calendarLimit.retryAfterMs) calendarLimit = error;
+        }
         const message =
           error instanceof Error ? error.message : "天气请求失败";
         for (const date of missingDates) {
@@ -571,6 +589,9 @@ export async function fetchFinderWeatherRange(
     Array.from({ length: Math.min(WORKERS, batches.length) }, () => worker()),
   );
 
+  // Let the route return the prior qualified snapshot with the actual
+  // provider/local cooldown instead of silently relabelling it as fresh.
+  if (forceRefresh && calendarLimit && window === "calendar-day" && uniqueDates.length === 1) throw calendarLimit;
   const fetchedAt = new Date().toISOString();
   for (const date of missingDates) {
     const data = dataByDate[date];
@@ -599,6 +620,9 @@ export async function fetchFinderWeatherRange(
       responses[date] = response;
     } else if (cached && dataAgeMs(cached.response.sourceFetchedAt ?? cached.response.fetchedAt) < 6 * 60 * 60_000) {
       responses[date] = staleResponse(cached.response);
+    } else if (calendarLimit && uniqueDates.length === 1 &&
+               Object.values(data).every(record => record.status === "error")) {
+      throw calendarLimit;
     } else {
       responses[date] = response;
     }
