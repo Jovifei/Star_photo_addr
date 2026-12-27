@@ -36,7 +36,7 @@ import {
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
-import { requestManualWeather } from "@/lib/manualPublicWeather";
+import { requestManualWeather, requireManualDates, watchManualDay } from "@/lib/manualPublicWeather";
 import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
@@ -329,11 +329,26 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   }, [loading]);
 
   useEffect(() => {
+    if (manualPublicWeather) return watchManualDay(baseDate, date => {
+      // Invalidate cache reads, not the in-flight refresh. It must report
+      // its own result, including the server's midnight rejection.
+      snapshotEpoch.current += 1;
+      snapshotRequestIdRef.current += 1;
+      snapshotControllerRef.current?.abort();
+      snapshotBatchRef.current = null;
+      latestSnapshots.current = {};
+      attemptedOutlook.current.clear();
+      setSnapshots({});
+      setOutlookSettled({});
+      setManualNotice("");
+      setDataNotice("");
+      setBaseDate(date);
+    });
     const updateDate = () => setBaseDate(localDateKey(new Date(), "Asia/Shanghai"));
     updateDate();
     const timer = window.setInterval(updateDate, 60_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [baseDate, manualPublicWeather]);
   const activeDates = useMemo<string[]>(() => {
     if (range === 3) {
       return [baseDate, shiftDate(baseDate, 1), shiftDate(baseDate, 2)];
@@ -469,16 +484,10 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             result.error = "批次切换中，本日期未纳入当前批次，请重试";
           }
         }
+        if (snapshotEpoch.current !== epoch || controller.signal.aborted || snapshotRequestIdRef.current !== requestId) return;
         const batchSwitched = Boolean(selection.batch && snapshotBatchRef.current && selection.batch !== snapshotBatchRef.current);
         if (selection.batch) snapshotBatchRef.current = selection.batch;
         const mixedBatchNotice = batchSwitched ? [`已切换到新批 ${selection.batch}，旧批次数据已移除`] : [];
-
-        if (
-          controller.signal.aborted ||
-          snapshotRequestIdRef.current !== requestId
-        ) {
-          return;
-        }
 
         const validEntries = results.filter(
           (
@@ -573,7 +582,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       const pending = Promise.resolve().then(async () => {
         if (controller.signal.aborted) return null;
         const result = await requestOutlookDate(date, model, true, controller.signal).catch(() => null);
-        if (controller.signal.aborted || !result?.snapshot) return null;
+        if (controller.signal.aborted || snapshotEpoch.current !== epoch || !result?.snapshot) return null;
         const snapshot = result.snapshot;
         const batch = result.response.headers.get("X-Star-Weather-Batch");
         if (batch && snapshotBatchRef.current && batch !== snapshotBatchRef.current) return null;
@@ -611,7 +620,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           !attemptedOutlook.current.has(key) && retryAtRef.current <= Date.now()) {
           attemptedOutlook.current.add(key);
           const result = await requestOutlookDate(date, model, false, controller.signal).catch(() => null);
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || snapshotEpoch.current !== epoch) return;
           const resultBatch = result?.response.headers.get("X-Star-Weather-Batch") ?? null;
           const batchConflict = Boolean(resultBatch && snapshotBatchRef.current && resultBatch !== snapshotBatchRef.current);
           if (result?.snapshot && !batchConflict) {
@@ -806,11 +815,12 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       const { id, requiredDates } = await requestManualWeather(controller.signal, setManualProgress);
       const results = await Promise.all(requiredDates.map(async (date) => {
         const result = await requestOutlookDate(date, "gfs", true, controller.signal);
-        if (!result.snapshot || result.response.headers.get("X-Star-Weather-Batch") !== id) {
+        if (!result.snapshot || snapshotIsOld(result.snapshot) || result.response.headers.get("X-Star-Weather-Batch") !== id) {
           throw new Error("更新后的日期数据尚未一致，请重试");
         }
         return [date, result.snapshot] as const;
       }));
+      requireManualDates(requiredDates);
       if (currentModel.current === "gfs") {
         snapshotEpoch.current += 1;
         snapshotRequestIdRef.current += 1;
@@ -1250,7 +1260,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
           </aside>
 
           <MobileDataSheet
-            title={selectedRanked?.site.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
+            title={selectedRanked?.site.name ?? (manualPublicWeather ? selectedSite?.name : null) ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "云海 · 选择山峰")}
             conclusion={mobileConclusion}
             bestTime={selectedWindow?.peakTime ? `最佳 ${selectedWindow.peakTime}${selectedWindow.peakScore != null ? ` · ${selectedWindow.peakScore}/100` : ""} · ${dateLabel(selectedContext?.dateKey ?? primaryDate)}` : `${phase === "morning" ? "晨间" : "傍晚"} · ${range === 3 ? "三日" : relativeRangeLabel(range, primaryDate, activeDates)}`}
             status={visibleDataNotice || (slowLoading && loading ? "读取时间较长 · 可重试" : "")}

@@ -2,7 +2,7 @@
 import dynamic from "next/dynamic";
 import BasemapPreview from "@/components/BasemapPreview";
 import { settleTopicDates, TopicCooldownError, weatherLimitLabel } from "@/lib/topicRequestPolicy";
-import { requestManualWeather, readFireglowPair, type ManualProgress } from "@/lib/manualPublicWeather";
+import { requestManualWeather, readFireglowPair, watchManualDay, type ManualProgress } from "@/lib/manualPublicWeather";
 import { DEFAULT_FORECAST_MODEL } from "@/lib/forecastPolicy";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -225,11 +225,18 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   }, [directoryAttempt]);
 
   useEffect(() => {
+    if (manual) return watchManualDay(baseDate, date => {
+      controllerRef.current?.abort();
+      setSnapshots({});
+      setDateErrors({});
+      setManualNotice("");
+      setBaseDate(date);
+    });
     const updateDate = () => setBaseDate(todayKey());
     updateDate();
     const timer = window.setInterval(updateDate, 60_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [baseDate, manual]);
   const activeDates = useMemo(
     () => (rangeMode === 3 ? [0, 1, 2].map((offset) => shiftDate(baseDate, offset)) : [shiftDate(baseDate, rangeMode)]),
     [baseDate, rangeMode],
@@ -882,7 +889,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
           </aside>
 
           <MobileDataSheet
-            title={selectedSite?.name ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "火烧云 · 选择点位")}
+            title={selectedSite?.name ?? (manual && selectedId ? catalogue.find(site => site.id === selectedId)?.name : null) ?? (pickedPoint ? `所点坐标 ${pickedPoint.latitude.toFixed(3)}, ${pickedPoint.longitude.toFixed(3)}` : "火烧云 · 选择点位")}
             conclusion={mobileConclusion}
             bestTime={selectedSite?.window.peakTime ? `最佳 ${selectedSite.window.peakTime} · ${dateLabel(selectedDateKey)}` : `${phase === "evening" ? "晚霞" : "朝霞"} · ${rangeMode === 3 ? "三日" : dateLabel(activeDates[0])}`}
             status={[selectedNotice, visibleError, dataQualityNotice, phaseUnavailableNotice, visibleStatus === "loading" ? "正在读取所选日期的火烧云数据…" : ""].filter(Boolean).join(" ")}

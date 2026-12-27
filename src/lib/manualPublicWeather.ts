@@ -2,6 +2,44 @@ import { localDateKey } from "./nighttime";
 
 export type ManualProgress = { doneHours: number; totalHours: number };
 
+// Timers are throttled in background tabs. A restored page must also drop
+// yesterday's pair before a date overlapping both forecasts can be reused.
+export function watchManualDay(initial: string, onChange: (date: string) => void) {
+  let day = initial;
+  let timer: ReturnType<typeof setTimeout>;
+  function check() {
+    clearTimeout(timer);
+    const now = new Date();
+    const today = localDateKey(now, "Asia/Shanghai");
+    if (today !== day) {
+      day = today;
+      onChange(day);
+    }
+    const next = Date.parse(today + "T00:00:00+08:00") + 86_400_000;
+    timer = setTimeout(check, Math.min(60_000, next - now.getTime()));
+  }
+  check();
+  document.addEventListener("visibilitychange", check);
+  window.addEventListener("pageshow", check);
+  window.addEventListener("focus", check);
+  return () => {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", check);
+    window.removeEventListener("pageshow", check);
+    window.removeEventListener("focus", check);
+  };
+}
+
+export function requireManualDates(dates: unknown) {
+  const today = localDateKey(new Date(), "Asia/Shanghai");
+  const midnight = Date.parse(today + "T00:00:00Z");
+  const expected = [1, 2].map(days => new Date(midnight + days * 86_400_000).toISOString().slice(0, 10));
+  if (!Array.isArray(dates) || dates.length !== 2 || !expected.every((date, index) => dates[index] === date)) {
+    throw new Error("新批次缺少明日或后日数据");
+  }
+  return expected;
+}
+
 // Both preview topics join one explicit acquisition. A GET must never start a job.
 export async function requestManualWeather(signal: AbortSignal, onProgress: (progress: ManualProgress) => void) {
   const headers = { "X-Star-Weather-Mode": "manual-open-meteo-s3" };
@@ -28,14 +66,7 @@ export async function requestManualWeather(signal: AbortSignal, onProgress: (pro
     if (!response.ok || job.id !== id) throw new Error(job.error ?? "无法读取更新进度");
   }
   if (job.state !== "ready") throw new Error(job.error ?? "天气更新失败");
-  const today = localDateKey(new Date(), "Asia/Shanghai");
-  const midnight = Date.parse(today + "T00:00:00Z");
-  const requiredDates = [1, 2].map(days => new Date(midnight + days * 86_400_000).toISOString().slice(0, 10));
-  if (!Array.isArray(job.dates) || job.dates.length !== 2 ||
-      !requiredDates.every((date, index) => job.dates[index] === date)) {
-    throw new Error("新批次缺少明日或后日数据");
-  }
-  return { id, requiredDates };
+  return { id, requiredDates: requireManualDates(job.dates) };
 }
 
 export async function readFireglowPair(dates: string[], signal: AbortSignal, expectedBatch?: string) {
@@ -51,9 +82,18 @@ export async function readFireglowPair(dates: string[], signal: AbortSignal, exp
     }
     return { date, data, batch };
   }));
-  if (pair.length !== 2 || pair[0].date === pair[1].date ||
-      pair.some(entry => entry.batch !== (expectedBatch ?? pair[0].batch))) {
+  const { OBSERVING_SITES } = await import("@/lib/observingSitePresentation");
+  requireManualDates(dates);
+  if (pair.some(entry => entry.batch !== (expectedBatch ?? pair[0].batch))) {
     throw new Error("两日批次不一致，请重试");
+  }
+  for (const { data } of pair) {
+    if (expectedBatch && data.stale !== false) throw new Error("新批次已过期或时效不明，请重试");
+    if (Object.keys(data.sites).length !== OBSERVING_SITES.length ||
+        OBSERVING_SITES.some(({ id }) => !data.sites[id]?.morning || !data.sites[id]?.evening ||
+          data.sourceQuality?.bySite?.[id]?.status !== "available")) {
+      throw new Error("火烧云全目录地点或来源不完整，请重试");
+    }
   }
   return Object.fromEntries(pair.map(({ date, data }) => [date, data]));
 }

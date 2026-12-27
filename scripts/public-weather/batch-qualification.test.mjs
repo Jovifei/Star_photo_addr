@@ -438,7 +438,7 @@ async function waitForJob(refresh, id, predicate = (job) => job.state !== "runni
   throw new Error("job did not settle");
 }
 
-function fakePipeline({ clock, failGenerate = false, failFetch = false, onGenerate = null, fireglow = [] } = {}) {
+function fakePipeline({ failGenerate = false, failFetch = false, onGenerate = null, fireglow = [] } = {}) {
   let pendingDates;
   const runs = [];
   const run = async (command, args, log) => {
