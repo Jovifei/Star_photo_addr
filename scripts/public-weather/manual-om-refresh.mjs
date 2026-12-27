@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   PUBLIC_BATCH_LIMITS,
   PUBLIC_BATCH_RETENTION,
+  catalogueHash,
   isBatchId,
   pruneBatchDirectories,
   qualificationMessage,
@@ -63,20 +64,26 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
     await mkdir(folder);
     job.stage = "catalogue";
     await runCommand(process.execPath, [script("adapter.mjs"), "catalogue", catalogueFile], resolve(folder, "catalogue.log"), signal);
+    const { cloudSea: catalogue, fireglow } = JSON.parse(await readFile(catalogueFile, "utf8"));
+    const expected = options.fullCatalogue;
+    if (expected && (catalogueHash(catalogue) !== catalogueHash(expected.cloudSea) ||
+        catalogueHash(fireglow) !== catalogueHash(expected.fireglow))) {
+      throw new Error("新批未启用：两专题目录已变化");
+    }
     job.stage = "fetching";
     await runCommand("python", [script("fetch_public_om.py"), catalogueFile, weatherFile,
-      "--date", job.dates[0], "--date", job.dates[1]], resolve(folder, "fetch.log"), signal, (line) => {
+      "--date", job.dates[0], "--date", job.dates[1], ...(expected ? ["--all-fireglow"] : [])],
+      resolve(folder, "fetch.log"), signal, (line) => {
       if (line.startsWith("Pressure valid ")) job.doneHours += 1;
     });
     job.stage = "generating";
     await runCommand(process.execPath, [script("adapter.mjs"), "generate", weatherFile, state], resolve(folder, "score.log"), signal);
-    const catalogue = JSON.parse(await readFile(catalogueFile, "utf8")).cloudSea;
     if (!sameDates(job.dates, targetDates(clock()))) {
       throw new Error("公开气象批次跨上海午夜，已放弃启用");
     }
     job.stage = "qualifying";
     const qualification = await qualifyBatchDirectory({
-      batchDir: folder, dates: job.dates, catalogue, now: clock().getTime(),
+      batchDir: folder, dates: job.dates, catalogue, fireglowCatalogue: expected?.fireglow, now: clock().getTime(),
     });
     job.qualification = qualification.qualified ? {
       traffic: qualification.summary.traffic,
@@ -85,6 +92,9 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
     } : { issues: qualification.issues.slice(0, 6) };
     if (!qualification.qualified) {
       throw new Error(qualificationMessage(qualification));
+    }
+    if (expected && qualification.summary.contract.scoreVersion !== expected.scoreVersion) {
+      throw new Error("新批未启用：评分版本不符");
     }
     if (!sameDates(job.dates, targetDates(clock()))) {
       throw new Error("公开气象批次跨上海午夜，已放弃启用");

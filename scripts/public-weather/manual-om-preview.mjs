@@ -15,20 +15,21 @@ import {
   sameDates,
   targetDates,
   validateActivePointer,
+  validateFireglowCatalogue,
   validateFireglowTrial,
   writeActivePointer,
 } from "./batch-qualification.mjs";
 
 const [runtimePath, statePath, guardPath, candidate, host = "127.0.0.1", externalPort = "18615", internalPort = "18616",
-  standbyPort, refreshPath] =
-  process.argv.slice(2);
+  standbyPort, refreshPath, flag, ...extra] = process.argv.slice(2);
+const fullManual = flag === "--all-fireglow";
 const integerPort = (port) => /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65535;
 const privateHost = isIPv4(host) && /^(?:127\.0\.0\.1$|10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host);
 const ports = [externalPort, internalPort, ...(standbyPort ? [standbyPort] : [])];
 if (!runtimePath || !statePath || !guardPath || !/^[a-f0-9]{40}$/.test(candidate ?? "") ||
     !privateHost || ports.some((port) => !integerPort(port)) || new Set(ports).size !== ports.length ||
-    Boolean(standbyPort) !== Boolean(refreshPath)) {
-  throw new Error("Usage: node manual-om-preview.mjs <standalone> <isolated-state> <offline-guard> <sha> [private-ip] [port] [internal-port] [standby-port refresh-directory]");
+    Boolean(standbyPort) !== Boolean(refreshPath) || extra.length || (flag !== undefined && !fullManual)) {
+  throw new Error("Usage: node manual-om-preview.mjs <standalone> <isolated-state> <offline-guard> <sha> [private-ip] [port] [internal-port] [standby-port refresh-directory [--all-fireglow]]");
 }
 const serverPath = resolve(runtimePath, "server.js");
 const publicOrigin = "http://" + host + ":" + externalPort;
@@ -94,7 +95,9 @@ function drain(backend) {
   if (backend.retired && backend.readers === 0) backend.child.kill();
 }
 
-async function verifyBackendBatch(backend, dates, contract) {
+let fireglowCatalogue;
+async function verifyBackendBatch(backend, dates, qualification) {
+  const { contract } = qualification.summary;
   for (const date of dates) {
     const response = await fetch(
       backend.origin + "/api/cloudsea/snapshot?date=" + encodeURIComponent(date) + "&model=gfs&cache_only=1&allow_partial=1",
@@ -106,6 +109,12 @@ async function verifyBackendBatch(backend, dates, contract) {
         body.surface?.availableSites !== body.surface?.totalSites ||
         body.pressure?.availableSites !== body.pressure?.totalSites) {
       throw new Error("新批读回日期或覆盖不一致：" + date);
+    }
+    if (fireglowCatalogue) {
+      const fire = await fetch(backend.origin + "/api/fireglow/snapshot?date=" + date + "&model=gfs&cache_only=1",
+        { signal: AbortSignal.timeout(15_000) });
+      if (!fire.ok) throw new Error("火烧云全目录读回失败：" + date);
+      validateFireglowCatalogue(qualification.receipt, fireglowCatalogue, await fire.json(), date);
     }
   }
 }
@@ -125,7 +134,7 @@ async function activate(state, batch, qualification) {
   const port = active.port === internalPort ? standbyPort : internalPort;
   const next = await startBackend(state, port, batch);
   try {
-    await verifyBackendBatch(next, qualification.dates, qualification.summary?.contract);
+    await verifyBackendBatch(next, qualification.dates, qualification);
     if (!sameDates(qualification.dates, targetDates())) {
       throw new Error("公开气象批次跨上海午夜，已放弃启用");
     }
@@ -233,13 +242,14 @@ try {
   const expected = JSON.parse(execFileSync(process.execPath, [
     fileURLToPath(new URL("adapter.mjs", import.meta.url)), "catalogue", "-",
   ], { encoding: "utf8", windowsHide: true }));
+  fireglowCatalogue = fullManual ? expected.fireglow : undefined;
   const previous = process.env.STARPHOTO_RESTORE_PREVIOUS === "1";
   if (previous && !refreshRoot) throw new Error("恢复上一批需要指定写入目录");
   let selected;
   if (refreshRoot) {
     await mkdir(refreshRoot, { recursive: true });
     const validation = await validateActivePointer({
-      refreshRoot, previous, expectedCatalogue: expected.cloudSea, scoreVersion: expected.scoreVersion,
+      refreshRoot, previous, expectedCatalogue: expected.cloudSea, fireglowCatalogue, scoreVersion: expected.scoreVersion,
     });
     if (!validation.valid) {
       throw new Error("活动公开天气批次未通过启用资格校验：" + validation.issues.slice(0, 4).join("；"));
@@ -252,25 +262,26 @@ try {
   }
   const dates = targetDates();
   const qualification = selected?.qualification ?? await qualifyBatchDirectory({
-    batchDir: seed, stateDir: seed, catalogue: expected.cloudSea, dates, freshMs: PUBLIC_BATCH_RETENTION.maxAgeMs,
+    batchDir: seed, stateDir: seed, catalogue: expected.cloudSea, fireglowCatalogue, dates, freshMs: PUBLIC_BATCH_RETENTION.maxAgeMs,
   });
   if (!qualification.qualified || qualification.summary.contract.scoreVersion !== expected.scoreVersion) {
     throw new Error("初始批次不合格或评分版本不符：" + qualificationMessage(qualification));
   }
   fullTrial = (qualification.receipt.fireglowScope ?? "regional") !== "regional";
-  if (fullTrial) {
-    batch = "catalogue-" + qualification.receipt.fetchedAt;
+  if (fullTrial && !selected) batch = "catalogue-" + qualification.receipt.fetchedAt;
+  if (fullTrial && !fullManual) {
     for (const date of dates) {
       const fire = JSON.parse(await readFile(resolve(seed, "observing", "fireglow-source-v2-" + date + "-gfs.json"), "utf8"));
       validateFireglowTrial(qualification.receipt, expected.fireglow, fire, date, Boolean(refreshRoot));
     }
   }
   active = await startBackend(seed, internalPort, batch);
-  await verifyBackendBatch(active, dates, qualification.summary.contract);
+  await verifyBackendBatch(active, dates, qualification);
   if (!sameDates(dates, targetDates())) throw new Error("启动时已跨上海午夜");
   active.dates = dates;
   if (previous) await writeActivePointer(refreshRoot, selected.pointer);
   manual = refreshRoot ? createManualPublicRefresh(refreshRoot, publicOrigin, activate, {
+    fullCatalogue: fullManual ? expected : undefined,
     readers: () => [...backends].filter(backend => backend.readers > 0).map(backend => backend.batch),
   }) : null;
   proxy.listen(Number(externalPort), host, () => console.log("Manual Open-Meteo AWS preview " + publicOrigin + " " + candidate));

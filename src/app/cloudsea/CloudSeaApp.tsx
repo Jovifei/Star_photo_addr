@@ -36,6 +36,7 @@ import {
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
+import { requestManualWeather } from "@/lib/manualPublicWeather";
 import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
@@ -220,7 +221,11 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const model = topicContext.incoming.model ?? "gfs";
   const nativePressureModel = model === "gfs" || model === "icon";
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "morning");
-  const [range, setRange] = useState<RangeMode>(topicContext.initialRange);
+  const [range, setRange] = useState<RangeMode>(
+    process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_PUBLIC_WEATHER === "1" &&
+      process.env.NEXT_PUBLIC_STARPHOTO_FULL_FIREGLOW === "1" && model === "gfs" &&
+      !topicContext.incoming.night && !topicContext.incoming.forecastTime ? 1 : topicContext.initialRange,
+  );
   const [rawSnapshots, setSnapshots] = useState<Record<string, CloudSeaSnapshot>>(
     {},
   );
@@ -798,36 +803,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     setManualNotice("");
     setManualProgress({ doneHours: 0, totalHours: 0 });
     try {
-      const headers = { "X-Star-Weather-Mode": "manual-open-meteo-s3" };
-      const started = await fetch("/api/manual-public-weather/refresh", {
-        method: "POST", headers, signal: controller.signal,
-      });
-      const initial = await started.json();
-      if (!started.ok || typeof initial.id !== "string" || !initial.id) {
-        throw new Error(initial.error ?? "无法开始手动更新");
-      }
-      const id: string = initial.id;
-      let job = initial;
-      const deadline = Date.now() + 30 * 60_000;
-      while (job.state === "running") {
-        if (Date.now() >= deadline) throw new Error("等待更新超时，请稍后重新查看");
-        if (Number.isFinite(job.doneHours) && Number.isFinite(job.totalHours)) {
-          setManualProgress({ doneHours: job.doneHours, totalHours: job.totalHours });
-        }
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        const response = await fetch("/api/manual-public-weather/refresh?id=" + encodeURIComponent(id), {
-          headers, cache: "no-store", signal: controller.signal,
-        });
-        job = await response.json();
-        if (!response.ok || job.id !== id) throw new Error(job.error ?? "无法读取更新进度");
-      }
-      if (job.state !== "ready") throw new Error(job.error ?? "天气更新失败");
-      const today = localDateKey(new Date(), "Asia/Shanghai");
-      const requiredDates = [shiftDate(today, 1), shiftDate(today, 2)];
-      if (!Array.isArray(job.dates) || job.dates.length !== 2 ||
-          !requiredDates.every((date) => job.dates.includes(date))) {
-        throw new Error("新批次缺少明日或后日数据");
-      }
+      const { id, requiredDates } = await requestManualWeather(controller.signal, setManualProgress);
       const results = await Promise.all(requiredDates.map(async (date) => {
         const result = await requestOutlookDate(date, "gfs", true, controller.signal);
         if (!result.snapshot || result.response.headers.get("X-Star-Weather-Batch") !== id) {

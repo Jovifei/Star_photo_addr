@@ -438,14 +438,14 @@ async function waitForJob(refresh, id, predicate = (job) => job.state !== "runni
   throw new Error("job did not settle");
 }
 
-function fakePipeline({ clock, failGenerate = false, failFetch = false, onGenerate = null } = {}) {
+function fakePipeline({ clock, failGenerate = false, failFetch = false, onGenerate = null, fireglow = [] } = {}) {
   let pendingDates;
   const runs = [];
   const run = async (command, args, log) => {
     runs.push([command, ...args]);
     await writeFile(log, "fake\n", { flag: "wx" });
     if (args[1] === "catalogue") {
-      await writeFile(args[2], JSON.stringify({ cloudSea: CATALOGUE, fireglow: [] }), { flag: "wx" });
+      await writeFile(args[2], JSON.stringify({ cloudSea: CATALOGUE, fireglow }), { flag: "wx" });
       return;
     }
     if (String(args[0]).endsWith("fetch_public_om.py")) {
@@ -457,7 +457,7 @@ function fakePipeline({ clock, failGenerate = false, failFetch = false, onGenera
     if (args[1] === "generate") {
       if (failGenerate) throw new Error("partial state write failed");
       await writeState(args[3], pendingDates, {});
-      if (onGenerate) await onGenerate();
+      if (onGenerate) await onGenerate(args[3]);
     }
   };
   return { run, runs, dates: () => pendingDates };
@@ -705,4 +705,58 @@ test("a failed pointer replacement leaves the target and unrelated files untouch
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("full manual capture and restart require both Fireglow dates, exact catalogue and sources", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "batch-full-"));
+  const fullCatalogue = { cloudSea: CATALOGUE, fireglow: CATALOGUE, scoreVersion: CONTRACT.scoreVersion };
+  const clock = () => new Date(NOW);
+  let defect = "";
+  const pipeline = fakePipeline({ clock, fireglow: CATALOGUE, onGenerate: async (state) => {
+    if (defect === "regional") return;
+    const receipt = makeReceipt(DATES, {
+      fireglowScope: "catalogue", fireglowSiteCount: CATALOGUE.length,
+      fireglowCatalogueHash: catalogueHash(CATALOGUE),
+    });
+    await writeFile(path.join(state, "receipt.json"), JSON.stringify(receipt));
+    const dir = path.join(state, "observing");
+    await mkdir(dir, { recursive: true });
+    const bySite = make => Object.fromEntries(CATALOGUE.map(site => [site.id, make(site)]));
+    for (const date of DATES) {
+      const snapshot = { date, model: "gfs",
+        sites: bySite(site => ({ morning: { score: site.id === "alpha" ? 42 : null },
+          evening: { score: site.id === "bravo" ? 0 : null } })),
+        sourceQuality: { bySite: bySite(() => ({ status: "available" })) },
+        provenance: { sourcesBySite: bySite(site => [{
+          nativeGrid: { ...site, providerModel: "ncep_gfs013" },
+          providerRunAt: RUN_AT, sourceFetchedAt: receipt.fetchedAt,
+          effectiveTimes: Array.from({ length: 24 }, (_, h) => date + "T" + String(h).padStart(2, "0") + ":00"),
+        }]) } };
+      if (date === DATES[1]) {
+        if (defect === "missing") continue;
+        if (defect === "station") delete snapshot.sites.alpha;
+        if (defect === "wrong-run") snapshot.provenance.sourcesBySite.alpha[0].providerRunAt = receipt.fetchedAt;
+        if (defect === "scores") snapshot.sites.bravo.evening.score = null;
+      }
+      await writeFile(path.join(dir, "fireglow-source-v2-" + date + "-gfs.json"), JSON.stringify(snapshot));
+    }
+  }});
+  const refresh = createManualPublicRefresh(root, "http://origin", async (_, batch, q) =>
+    writeActivePointer(root, { batch, dates: q.dates, activatedAt: clock().toISOString() }),
+    { clock, fullCatalogue, run: pipeline.run });
+  try {
+    const ok = await waitForJob(refresh, post(refresh).body.id);
+    assert.equal(ok.state, "ready", JSON.stringify(ok));
+    assert.ok(pipeline.runs[1].includes("--all-fireglow"));
+    const options = { refreshRoot: root, now: NOW, expectedCatalogue: CATALOGUE, fireglowCatalogue: CATALOGUE };
+    assert.ok((await validateActivePointer(options)).valid);
+    assert.equal((await validateActivePointer({ ...options, fireglowCatalogue: CATALOGUE.slice(1) })).valid, false);
+    const initial = await readActivePointer(root);
+    for (defect of ["regional", "missing", "station", "wrong-run", "scores"]) {
+      const failure = await waitForJob(refresh, post(refresh).body.id);
+      assert.equal(failure.state, "error", defect);
+      assert.match(failure.error, /火烧云/);
+      assert.deepEqual(await readActivePointer(root), initial);
+    }
+  } finally { refresh.close(); await rm(root, { recursive: true, force: true }); }
 });

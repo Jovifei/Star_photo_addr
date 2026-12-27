@@ -17,7 +17,15 @@
 
 只在独立目录执行第 2 步，额外传 `--all-fireglow`，与 `--tile` 互斥。试验与默认区域刷新使用不同的输入文件、空状态目录和端口。云海与火烧云共用一份起报和资源预算。每个火烧云点只取低中高云量及降水，不能用页面上的目录行数代替实际覆盖。
 
-第 3 步验证火烧云目录、格点和两日逐时必需值。核对回执中的 `fireglowScope=catalogue`、目录数量及哈希。启动第 4 步预览时省略备用端口和写入目录。只读预览逐站核验来源与时次，快照的 `X-Star-Fireglow-Scope` 为 `catalogue`，批号以 `catalogue-` 开头。可写启动会拒绝此试验批。不得据此替换默认区域刷新、托管来源或开启自动切源。
+第 3 步验证火烧云目录、格点和两日逐时必需值。核对回执中的 `fireglowScope=catalogue`、目录数量及哈希。启动第 4 步预览时省略备用端口和写入目录。只读预览逐站核验来源与时次，快照的 `X-Star-Fireglow-Scope` 为 `catalogue`，批号以 `catalogue-` 开头。默认可写启动会拒绝此试验批。不得据此替换默认区域刷新、托管来源或开启自动切源。
+
+### 隔离全目录手动预览
+
+另建独立构建，显式设置 NEXT_PUBLIC_STARPHOTO_MANUAL_PUBLIC_WEATHER=1 和 NEXT_PUBLIC_STARPHOTO_FULL_FIREGLOW=1。种子沿用 --all-fireglow 取数和 generate。按第 4 步传入两个后端端口和独立刷新目录，在最后追加 --all-fireglow。只绑定经核对的局域网地址，内部服务留在回环，每个目录只允许一个写入实例。不要复用区域状态或托管额度目录。
+
+- /fireglow?model=gfs 与 /cloudsea?model=gfs 默认开明日，显式日期优先。只有点击更新才发送同源 POST，两个主题共享一批，普通读取不取新数据。成功必须通过两日目录、时次、格点、回执及后端快照读回。完整取数不保证存在晨晚评分。
+- 以 node --test scripts/public-weather/*.test.mjs、npx vitest run tests/unit/manualPublicWeather.test.ts 复核。必须额外采集真实批、按键并核批号及每个来源。失败保留指针。跨日后旧批停止服务，仍由用户主动刷新同一进程。仅允许同日、校验通过的上一批通过 STARPHOTO_RESTORE_PREVIOUS=1 手动恢复。
+- 退出专用进程即可停止这条本地入口，证据单独保留。不要修改线上服务。
 
 ## NOAA 原始 GRIB2 手动直证
 

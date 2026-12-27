@@ -2,6 +2,7 @@
 import dynamic from "next/dynamic";
 import BasemapPreview from "@/components/BasemapPreview";
 import { settleTopicDates, TopicCooldownError, weatherLimitLabel } from "@/lib/topicRequestPolicy";
+import { requestManualWeather, readFireglowPair, type ManualProgress } from "@/lib/manualPublicWeather";
 import { DEFAULT_FORECAST_MODEL } from "@/lib/forecastPolicy";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -181,8 +182,17 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   const [basemapReady, setBasemapReady] = useState(false);
   const [baseDate, setBaseDate] = useState(initialDate);
   const topicContext = useTopicContext(catalogue, "observing", baseDate, initialSearch);
-  const model = topicContext.incoming.model ?? DEFAULT_FORECAST_MODEL;
-  const [rangeMode, setRangeMode] = useState<RangeMode>(topicContext.initialRange);
+  const fullPreview = process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_PUBLIC_WEATHER === "1" &&
+    process.env.NEXT_PUBLIC_STARPHOTO_FULL_FIREGLOW === "1";
+  const model = topicContext.incoming.model ?? (fullPreview ? "gfs" : DEFAULT_FORECAST_MODEL);
+  const manual = fullPreview && model === "gfs";
+  const [progress, setProgress] = useState<ManualProgress | null>(null);
+  const [manualNotice, setManualNotice] = useState("");
+  const manualRef = useRef<AbortController | null>(null);
+  useEffect(() => () => manualRef.current?.abort(), []);
+  const [rangeMode, setRangeMode] = useState<RangeMode>(
+    manual && !topicContext.incoming.night && !topicContext.incoming.forecastTime ? 1 : topicContext.initialRange,
+  );
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "evening");
   const [snapshots, setSnapshots] = useState<Record<string, FireGlowSnapshot | null>>({});
   const [cachedOutlook, setCachedOutlook] = useState<Record<string, FireGlowSnapshot | null>>({});
@@ -227,6 +237,31 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
 
   const outlookDates = useMemo(() => OUTLOOK_DAYS.map((day) => shiftDate(baseDate, day.offset)), [baseDate]);
 
+  const refreshPublic = async () => {
+    if (manualRef.current) return;
+    const controller = new AbortController();
+    manualRef.current = controller;
+    setManualNotice("");
+    setProgress({ doneHours: 0, totalHours: 0 });
+    try {
+      const { id, requiredDates } = await requestManualWeather(controller.signal, setProgress);
+      const pair = await readFireglowPair(requiredDates, controller.signal, id);
+      if (controller.signal.aborted) return;
+      controllerRef.current?.abort();
+      setSnapshots(pair);
+      setDateErrors({});
+      setStatus("ready");
+      setError("");
+      setManualNotice("天气数据已更新");
+    } catch (reason) {
+      if (!controller.signal.aborted) setManualNotice(reason instanceof Error && !(reason instanceof TypeError)
+        ? reason.message : "天气更新失败，已保留现有批次");
+    } finally {
+      manualRef.current = null;
+      if (!controller.signal.aborted) setProgress(null);
+    }
+  };
+
   const load = useCallback(
     (dates: string[], { force = false }: { force?: boolean } = {}) => {
       const token = loadTokenRef.current + 1;
@@ -244,6 +279,22 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
           dates.forEach((date) => delete next[date]);
           return next;
         });
+        if (manual) {
+          void readFireglowPair(outlookDates, controller.signal).then(pair => {
+            if (controller.signal.aborted) return;
+            setSnapshots(pair);
+            setDateErrors({});
+            setStatus("ready");
+          }).catch(reason => {
+            if (controller.signal.aborted) return;
+            const message = reason instanceof Error ? reason.message : "火烧云快照不可用";
+            setSnapshots({});
+            setDateErrors(Object.fromEntries(outlookDates.map(date => [date, message])));
+            setError(message);
+            setStatus("error");
+          });
+          return;
+        }
         settleTopicDates(dates, (date) =>
             fetch(
               `/api/fireglow/snapshot?date=${date}&model=${model}${force ? "&refresh=1" : ""}`,
@@ -316,7 +367,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       });
       return () => controller.abort();
     },
-    [model],
+    [manual, model, outlookDates],
   );
 
   useEffect(() => {
@@ -325,6 +376,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   }, [activeDates, load]);
 
   useEffect(() => {
+    if (manual) return;
     const controller = new AbortController();
     // Background summary reads are cache-only. Only the existing date/range controls can initiate a forecast read.
     void Promise.all(outlookDates.map(async (date) => {
@@ -346,7 +398,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       if (!controller.signal.aborted) setCachedOutlook(Object.fromEntries(entries));
     });
     return () => controller.abort();
-  }, [model, outlookDates]);
+  }, [manual, model, outlookDates]);
 
   // Re-evaluate at the first source expiry, including while a tab stays open.
   // Periodic and visibility checks also handle browser suspension/clock changes.
@@ -675,15 +727,20 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
           <button
             type="button"
             className="fireglow-refresh"
-            onClick={() => load(activeDates, { force: true })}
-            disabled={visibleStatus === "loading"}
+            onClick={() => manual ? void refreshPublic() : load(activeDates, { force: true })}
+            disabled={visibleStatus === "loading" || progress !== null}
             aria-label="强制刷新火烧云快照"
           >
-            <RefreshCw size={14} className={status === "loading" ? "is-spinning" : ""} aria-hidden="true" />
-            {visibleStatus === "loading" ? "读取中" : "刷新"}
+            <RefreshCw size={14} className={status === "loading" || progress ? "is-spinning" : ""} aria-hidden="true" />
+            {progress ? "更新中" : visibleStatus === "loading" ? "读取中" : "刷新"}
           </button>
         </div>
       </ProductHeader>
+      {manual && (progress || manualNotice) && (
+        <p className="location-transfer-notice" role="status">
+          {progress ? (progress.totalHours ? "更新中 " + progress.doneHours + "/" + progress.totalHours : "正在准备更新…") : manualNotice}
+        </p>
+      )}
       {directoryError ? (
         <div className="fireglow-model-note" role="status">
           目录加载失败，暂无法搜索全部点位。
