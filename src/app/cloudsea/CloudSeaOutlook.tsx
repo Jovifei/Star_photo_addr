@@ -114,8 +114,10 @@ export function cloudGalleryDay(day: OutlookDay, phase: "morning" | "evening", m
   const reason = (id: string) => comparisonMessage({ ...day, summary }, id, phase, threshold);
   return {
     date: day.date, reason,
+    collectedAt: summary?.reference ? null : summary?.collectedAt,
+    retainedAt: summary?.reference ? summary.collectedAt : null,
     status: summary && !summary.reference
-      ? [summary.status, summary.collectedAt, threshold ? "门槛 " + threshold + " 分" : ""].filter(Boolean).join(" · ")
+      ? [summary.status, threshold ? "门槛 " + threshold + " 分" : ""].filter(Boolean).join(" · ")
       : reason(""),
     values: new Map(eligible.map(({ site, window }) => [site.id,
       { score: window.score!, time: window.peakTime, facts: window.summary,

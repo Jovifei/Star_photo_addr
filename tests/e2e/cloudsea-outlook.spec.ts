@@ -1,5 +1,6 @@
 
 import { expect, test } from "./offline-test.js";
+import { expandMobileDataSheet } from "./mobile-data-sheet.js";
 import { freshCloudSeaFixture } from "./cloudsea-fixture.js";
 import { CLOUD_SEA_EMPTY_WINDOW, CLOUD_SEA_SCORE_VERSION } from "../../src/lib/cloudsea";
 import { CLOUD_SEA_SITES } from "../../src/lib/cloudseaSites";
@@ -502,15 +503,41 @@ test("两日图览保持山峰、区分零分与空缺，并按所选日返回�
   await expect(dialog.locator(".fg-row").first()).toContainText(first.name);
   await dialog.locator(".fg-row").filter({hasText: second.name}).click();
   await expect(dialog.locator(".fg-facts strong")).toHaveText("0");
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["2","2"]);
   await dialog.getByRole("group",{name:"选择日期"}).getByRole("button",{name:/后天/}).click();
   await expect(dialog.locator(".fg-facts strong")).toHaveText("79");
   await dialog.getByRole("button",{name:"傍晚",exact:true}).click();
   await expect(dialog.locator("h2")).toHaveText(second.name);
   await expect(dialog.locator(".fg-facts strong")).toHaveText("—");
   await expect(dialog.locator(".fg-note")).toHaveText("该时段无有效评分");
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["1","1"]);
   await dialog.getByRole("button",{name:"在地图查看" + second.name}).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("group",{name:"预报日期选择"}).getByRole("button",{name:/后日/})).toHaveAttribute("aria-pressed","true");
   await page.getByRole("button",{name:"两日图览"}).click();
   await expect(dialog.locator("h2")).toHaveText(second.name);
+});
+
+test("云海调整门槛后两日交集按有效分重算", async ({ page }, info) => {
+  const now = new Date();
+  const { tomorrow } = calendar(now);
+  await page.clock.setFixedTime(now);
+  await page.route("**/api/cloudsea/snapshot**", async route => {
+    const date = new URL(route.request().url()).searchParams.get("date")!;
+    const data = snapshot(date, now);
+    if (date === tomorrow) data.sites[second.id].morning.score = 0;
+    return route.fulfill({ json: data });
+  });
+  await page.goto("/cloudsea?phase=morning");
+  const open = page.getByRole("button",{name:"两日图览"});
+  await open.click();
+  const dialog = page.getByRole("dialog",{name:"明后日多地点对比"});
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["2","2"]);
+  await page.keyboard.press("Escape");
+  if (info.project.name === "mobile") await expandMobileDataSheet(page);
+  await page.getByTestId("cloudsea-score-threshold").locator("input:visible").fill("5");
+  await open.click();
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["1","1"]);
+  await dialog.getByRole("group",{name:"选择日期"}).getByRole("button",{name:/后天/}).click();
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["2","1"]);
 });

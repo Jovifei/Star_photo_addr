@@ -14,6 +14,8 @@ export type GalleryDay = {
   reason: (id: string) => string;
   status: string;
   layers?: number;
+  collectedAt?: string | null;
+  retainedAt?: string | null;
 };
 export type GalleryProps = {
   topic: "cloudsea" | "fireglow";
@@ -41,6 +43,8 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
   const noData = !days.some(day => day.values.size > 0);
   const filtered = sites.filter(site => (site.name + (site.province ?? "")).includes(query.trim()));
   const empty = noData && !query.trim();
+  const commonCount = [...active.values.keys()].filter(id => other.values.has(id)).length;
+  const strongest = Math.max(-1, ...Array.from(active.values.values(), entry => entry.score));
   const score = (id: string) => active.values.get(id)?.score ?? -1;
   const ranked = filtered.sort((a, b) => score(b.id) - score(a.id));
   const top = ranked.find(site => score(site.id) >= 0);
@@ -51,6 +55,9 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
   const title = isCloud ? "云海" : "火烧云";
   const period = moment[phase === "morning" ? 0 : 1];
   const shortDate = (date: string) => date.slice(5).replace("-", ".");
+  function collection(day: GalleryDay) {
+    return day.collectedAt ?? (day.retainedAt ? "旧 " + day.retainedAt : "时间未知");
+  }
   function pick(id: string) {
     select(id);
     if (focus.current && focus.current.getBoundingClientRect().top < 0) {
@@ -97,20 +104,28 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
             </div>
           </div>
           <div className="fg-stats">
-            <span>可比 <b>{active.values.size}</b> / {sites.length}</span>
+            <span>当日有效 <b>{active.values.size}</b> / {sites.length}</span>
+            <span>两日可比 <b>{commonCount}</b></span>
             {active.layers != null && <span>完整 17 层 <b>{active.layers}</b> / {sites.length}</span>}
-            {pinned && <button type="button" onClick={() => {select(null);search("");}}>看最高分</button>}
           </div>
           {!value && selected && <p className="fg-note" role="status">{active.reason(selected.id)}</p>}
-          {value && <details className="fg-detail">
-            <summary>评分依据与数据来源 <ChevronDown/></summary>
-            <div>{value.clouds?.some(Number.isFinite) && <div className="fg-clouds" aria-label="分层云量">
+          <div className="fg-source">
+          <details className="fg-detail">
+            <summary>采集时间 · {collection(active)} <ChevronDown/></summary>
+            <div>
+              {days.map((day,i) => <p key={day.date} className="fg-time">
+                {labels[i]} · {collection(day)} · {day.status}
+              </p>)}
+              <p>北京时间，取各日最早采集时间。两日可比只统计两天均有有效分的地点。</p>
+              {value?.clouds?.some(Number.isFinite) && <div className="fg-clouds" aria-label="分层云量">
               {value.clouds.map((cover,i) => <div key={i}><span>{["高云","中云","低云"][i]}</span>
                 <meter min="0" max="100" value={cover ?? 0} aria-hidden="true"/>
                 <b>{cover == null ? "—" : cover + "%"}</b></div>)}
-            </div>}{value.facts && <p>{value.facts}</p>}<p>{active.status}</p>
+            </div>}{value?.facts && <p>{value.facts}</p>}
               <p>{source} · 条件指数，非发生概率。风景图来自 Unsplash，与选中地点无关。</p></div>
-          </details>}
+          </details>
+          {pinned && <button type="button" onClick={() => {select(null);search("");}}>看最高分</button>}
+          </div>
         </div>
         <section className="fg-list" aria-label={title + "两日排名"}>
           <div className="fg-heading">
@@ -119,7 +134,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
               aria-label="搜索对比地点" onChange={e => search(e.target.value)}/></label>
           </div>
           {empty ? <div className="fg-summary">{days.map((day,i) => <div key={day.date}>
-            <b>{labels[i]} {shortDate(day.date)}</b><span>{day.status}</span>
+            <b>{labels[i]} {shortDate(day.date)}</b><span>{day.status} · {collection(day)}</span>
           </div>)}</div> : <><div className="fg-cols fg-labels">
             <span>{query ? filtered.length + " 个结果" : period + " · 按分数排序"}</span>
             {days.map((d, i) => <button type="button" key={d.date} aria-pressed={index === i}
@@ -131,7 +146,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
             {ranked.map(site => <button className="fg-cols fg-row" type="button" key={site.id}
               aria-pressed={site.id === selected?.id} onClick={() => pick(site.id)}>
               <span className="fg-site">{site.name}
-                {site.province && <small>{site.province}{top && score(top.id) === score(site.id) && " · 最高"}</small>}
+                {site.province && <small>{site.province}{strongest >= 0 && strongest === score(site.id) && " · 最高"}</small>}
               </span>
               {days.map((day, i) => {
                 const entry = day.values.get(site.id);
