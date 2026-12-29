@@ -32,6 +32,14 @@ test("owner session is bound to local socket, host, secret and expiry", t => {
   req.emit("end");
   assert.equal(status, 303);
   assert.equal(owner.authorized(req), true);
+  const old = req.headers.cookie;
+  req.removeAllListeners();
+  owner.login(req, res);
+  req.emit("data", "key=" + readFileSync(file, "utf8").match(/value="([a-f0-9]{64})"/)[1]);
+  req.emit("end");
+  assert.notEqual(req.headers.cookie, old);
+  assert.equal(owner.authorized({ ...req, headers: { ...req.headers, cookie: old } }), false);
+  assert.equal(owner.authorized(req), true);
   req.socket.remoteAddress = "192.168.0.5";
   assert.equal(owner.authorized(req), false);
   req.socket.remoteAddress = "127.0.0.1";
@@ -69,4 +77,18 @@ test("failed attempts consume the daily allowance, cooldown and corrupt state fa
   assert.throws(() => manualJournal(root).start({ id: randomUUID() }, now));
   writeFileSync(join(root, "manual-job.json"), "{}");
   assert.throws(() => manualJournal(root).start({ id: randomUUID() }, now + 86400000));
+});
+
+test("rejects reversed finish times on write, reload, and clock rollback", t => {
+  const root = isolated(t);
+  const journal = manualJournal(root);
+  const job = journal.start({ id: randomUUID() }, 9000000);
+  assert.throws(() => journal.finish({ ...job, state: "error" }, 8999999));
+  assert.throws(() => journal.start({ id: randomUUID() }, 8999999));
+  assert.equal(journal.read().starts, 1);
+  journal.finish({ ...job, state: "ready" }, 9000010);
+  assert.throws(() => journal.start({ id: randomUUID() }, 9000002));
+  assert.equal(journal.read().starts, 1);
+  writeFileSync(join(root, "manual-job.json"), JSON.stringify({ ...job, state: "error", finished: 0 }));
+  assert.throws(() => manualJournal(root).start({ id: randomUUID() }, 96000000));
 });

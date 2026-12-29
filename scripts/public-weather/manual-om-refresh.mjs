@@ -123,7 +123,7 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
     job.stage = "activating";
     check();
     if (journal) {
-      const task = { id: job.id, dates: job.dates, issued: Date.parse(job.createdAt), challenge,
+      const task = { id: job.id, batchId: job.id, dates: job.dates, issued: Date.parse(job.createdAt), challenge,
         environment: "local", scoreVersion: expected.scoreVersion };
       const pair = signPair(qualification, catalogue, task, clock().getTime(), keys.privateKey);
       const manifest = verifyPair(pair, keys.publicKey, qualification, catalogue, task, clock().getTime());

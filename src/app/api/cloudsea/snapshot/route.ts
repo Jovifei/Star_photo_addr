@@ -493,6 +493,9 @@ export async function GET(request: NextRequest) {
   }
 
   if (request.signal.aborted) return canceledCloudSeaWait();
+  if (params.has("batch_day") && params.get("batch_day") !== getShanghaiDate()) {
+    return snapshotJson({ error: "日期已改变，已停止多日更新" }, { status: 409, headers: { "Cache-Control": "no-store" } });
+  }
   if (!activeTask) {
     activeTask = (async () => {
       const controller = new AbortController();

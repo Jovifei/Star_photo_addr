@@ -15,7 +15,8 @@ export function localOwner(file, port, clock = Date.now) {
   const origin = "http://127.0.0.1:" + port;
   const path = "/api/manual-public-weather";
   const secret = token();
-  const session = token();
+  let session;
+  let issued = 0;
   let until = 0;
   writeFileSync(file, `<!doctype html><html lang="zh"><meta charset="utf-8">
 <meta name="referrer" content="no-referrer"><title>逐星 · 本机手动更新</title>
@@ -27,7 +28,12 @@ export function localOwner(file, port, clock = Date.now) {
       req.headers.host === "127.0.0.1:" + port;
   }
   function authorized(req) {
-    if (!loopback(req) || clock() >= until) return false;
+    if (!loopback(req) || !session) return false;
+    const now = clock();
+    if (now < issued || now >= until) {
+      session = undefined;
+      return false;
+    }
     const value = req.headers.cookie?.split(/;\s*/).find(c => c.startsWith("star_owner="))?.slice(11);
     return same(value, session);
   }
@@ -42,7 +48,9 @@ export function localOwner(file, port, clock = Date.now) {
     req.on("data", bytes => { body += bytes; });
     req.on("end", () => {
       if (!body.startsWith("key=") || !same(body.slice(4), secret)) return res.writeHead(403).end();
-      until = clock() + 3600_000;
+      session = token();
+      issued = clock();
+      until = issued + 3600_000;
       res.writeHead(303, {
         "Set-Cookie": "star_owner=" + session + "; HttpOnly; SameSite=Strict; Max-Age=3600; Path=" + path,
         "Cache-Control": "no-store", Location: "/cloudsea?model=gfs",
@@ -61,8 +69,9 @@ export function manualJournal(root) {
     if (!existsSync(file)) return null;
     const row = JSON.parse(readFileSync(file, "utf8"));
     if (!isBatchId(row.id) || !Number.isInteger(row.starts) || row.starts < 1 || row.starts > 4 ||
-        !Number.isSafeInteger(row.issued) || !["running", "error", "ready", "unchanged"].includes(row.state) ||
-        (row.state !== "running" && !Number.isSafeInteger(row.finished))) throw new Error("更新记录异常");
+        !Number.isSafeInteger(row.issued) || row.issued < 0 || !["running", "error", "ready", "unchanged"].includes(row.state) ||
+        (row.state === "running" ? row.finished !== undefined
+          : !Number.isSafeInteger(row.finished) || row.finished < row.issued)) throw new Error("更新记录异常");
     return row;
   }
   function transaction(change) {
@@ -83,7 +92,7 @@ export function manualJournal(root) {
       const today = shanghaiDate(new Date(now));
       const starts = old && shanghaiDate(new Date(old.issued)) === today ? old.starts : 0;
       if (old) {
-        if (now < old.issued) throw new Error("时钟异常");
+        if (now < (old.finished ?? old.issued)) throw new Error("时钟异常");
         if (old.state === "running" && now < old.issued + ttl) return old;
         if (now < (old.finished ?? old.issued + ttl) + cooldown || starts >= 4) {
           throw Object.assign(new Error("本机更新需间隔 30 分钟，每天最多 4 次。现有数据已保留。"), { limited: true });
@@ -101,6 +110,7 @@ export function manualJournal(root) {
   function finish(job, now) {
     transaction(old => {
       if (old?.id !== job.id || old.state !== "running") throw new Error("任务已失效");
+      if (!Number.isSafeInteger(now) || now < old.issued) throw new Error("时钟异常");
       return { ...old, state: job.state, finished: now, error: job.error };
     });
   }

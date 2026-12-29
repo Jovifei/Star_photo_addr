@@ -1,6 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import { cloudFailureNotice, weatherLimitLabel } from "@/lib/topicRequestPolicy";
+import { cloudSeaSchedule, waitCloudSeaDay } from "@/lib/cloudSeaSchedule";
 import BasemapPreview from "@/components/BasemapPreview";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -396,10 +397,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       try {
         const results: SnapshotLoadResult[] = [];
         const stagger = forceRefresh && activeDates.length > 1 && !manualPublicWeather;
+        let deadlines: number[] = [];
         if (stagger) {
           const schedule = await fetch(`/api/cloudsea/snapshot?model=${model}&budget_days=${activeDates.length}`,
-            { cache: "no-store", signal: controller.signal });
+            { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
           const plan = await schedule.json();
+          if (controller.signal.aborted) return;
+          deadlines = cloudSeaSchedule(plan.delays, activeDates.length);
           const duration = plan.delays?.[activeDates.length - 1];
           if (!schedule.ok || !Number.isFinite(duration) || duration > 180_000 || plan.delays[0] > 0) {
             setDataNotice(Number.isFinite(duration)
@@ -414,23 +418,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         // surface plus pressure batches, and the provider may throttle the
         // last date even though today/tomorrow succeeded.
         for (const date of activeDates) {
-          if (stagger && results.length) {
-            // Wait a full window from completion. The server rechecks every quota at dispatch.
-            await new Promise<void>(resolve => {
-              const finish = () => {
-                clearTimeout(timer);
-                controller.signal.removeEventListener("abort", finish);
-                resolve();
-              };
-              const timer = window.setTimeout(finish, 60_000);
-              controller.signal.addEventListener("abort", finish, { once: true });
-            });
-          }
+          if (stagger) await waitCloudSeaDay(deadlines, results.length, baseDate, controller.signal);
           if (controller.signal.aborted) return;
-          if (stagger && baseDate !== localDateKey(new Date(), "Asia/Shanghai")) {
-            setDataNotice("日期已改变，已停止多日更新。");
-            return;
-          }
           let lastError: string | undefined = "云海快照不可用";
           let snapshot: CloudSeaSnapshot | null = null;
           let lastBatch: string | null = null;
@@ -447,7 +436,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               attemptController.abort();
             }, SNAPSHOT_REQUEST_TIMEOUT_MS);
             try {
-              const url = `/api/cloudsea/snapshot?date=${date}&model=${model}&refresh=${forceRefresh ? "1" : "0"}`;
+              const url = `/api/cloudsea/snapshot?date=${date}&model=${model}&refresh=${forceRefresh ? "1" : "0"}` +
+                (stagger ? "&batch_day=" + baseDate : "");
               const response = await fetch(url, {
                 cache: "no-store",
                 signal: attemptController.signal,
@@ -496,12 +486,18 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               window.clearTimeout(timeoutTimer);
               controller.signal.removeEventListener("abort", forwardAbort);
             }
-            if (providerCooldown || timedOut) break;
+            if (providerCooldown || timedOut || stagger) break;
             if (attempt === 0) {
               await new Promise((resolve) => setTimeout(resolve, 600));
             }
           }
+          if (controller.signal.aborted || snapshotEpoch.current !== epoch || snapshotRequestIdRef.current !== requestId) return;
           results.push({ date, snapshot, error: lastError, batch: lastBatch });
+          if (stagger && (!snapshot || providerCooldown || snapshot.refreshError || snapshot.stale ||
+              snapshot.coverageFallback || baseDate !== localDateKey(new Date(), "Asia/Shanghai"))) {
+            setDataNotice("多日更新未完成，保留现有结果。" + (providerCooldown ? cooldownLabel.current : lastError ?? ""));
+            return;
+          }
           setLoadProgress({ done: results.length, total: activeDates.length });
           if (providerCooldown) {
             for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期", batch: null });

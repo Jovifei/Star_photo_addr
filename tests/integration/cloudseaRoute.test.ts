@@ -138,6 +138,16 @@ afterEach(() => {
 });
 
 describe("GET /api/cloudsea/snapshot", () => {
+  it("does not dispatch estimates or a refresh planned on a prior Shanghai day", async () => {
+    const provider = vi.fn();
+    vi.stubGlobal("fetch", provider);
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const get = (query: string) => GET(new NextRequest("http://localhost/api/cloudsea/snapshot?model=gfs&" + query));
+    expect(await (await get("budget_days=2")).json()).toEqual({ units: 918, delays: [0, 60000] });
+    expect((await get("budget_days=100")).status).toBe(400);
+    expect((await get("batch_day=2020-01-01&refresh=1")).status).toBe(409);
+    expect(provider).not.toHaveBeenCalled();
+  });
   it.each([183, 3243, 4589, 4590])("checks the whole GFS day against %i remaining tenths before dispatch", async left => {
     const directory = await mkdtemp(path.join(tmpdir(), "whole-cloud-"));
     const ledger = path.join(directory, "weather-quota-ledger-v1.json");
