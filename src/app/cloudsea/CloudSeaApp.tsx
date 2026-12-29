@@ -36,7 +36,7 @@ import {
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
-import { requestManualWeather, requireManualDates, watchManualDay } from "@/lib/manualPublicWeather";
+import { requestManualWeather, requireManualDates, useManualOwner, watchManualDay } from "@/lib/manualPublicWeather";
 import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
@@ -325,6 +325,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const manualControllerRef = useRef<AbortController | null>(null);
   const currentModel = useRef(model);
   const manualPublicWeather = process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_PUBLIC_WEATHER === "1" && model === "gfs";
+  const canCollect = useManualOwner(manualPublicWeather);
 
   useEffect(() => { currentModel.current = model; }, [model]);
   useEffect(() => () => manualControllerRef.current?.abort(), []);
@@ -842,6 +843,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     setRange(next);
   };
   const refreshPublicWeather = async () => {
+    if (!canCollect) {
+      setManualNotice("正在重新读取电脑上的合格批次。采集新预报请使用本机授权页。");
+      setOutlookRevision(value => value + 1);
+      await fetchSnapshots(false);
+      setManualNotice("本机备源 · 只读预览，采集新预报请使用电脑授权页。");
+      return;
+    }
     if (manualControllerRef.current) return;
     const controller = new AbortController();
     manualControllerRef.current = controller;
@@ -982,7 +990,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             className="cloudsea-refresh"
             onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
             disabled={manualPublicWeather ? manualProgress !== null : refreshing || cooling}
-            title="强制更新最新云海条件数据"
+            title={manualPublicWeather && !canCollect ? "重新读取电脑发布的批次" : "强制更新最新云海条件数据"}
           >
             <RefreshCw
               size={14}
@@ -990,7 +998,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             />
             <span>{manualPublicWeather && manualProgress
               ? manualProgress.totalHours > 0 ? `更新中 ${manualProgress.doneHours}/${manualProgress.totalHours}` : "正在准备更新..."
-              : refreshing ? "正在计算..." : cooling && !manualPublicWeather ? "冷却中" : "更新数据"}</span>
+              : refreshing ? "正在计算..." : cooling && !manualPublicWeather ? "冷却中"
+              : manualPublicWeather ? canCollect ? "手动采集" : "重新读取" : "更新数据"}</span>
           </button>
         </div>
       </ProductHeader>

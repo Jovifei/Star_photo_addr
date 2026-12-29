@@ -2,7 +2,7 @@
 import dynamic from "next/dynamic";
 import BasemapPreview from "@/components/BasemapPreview";
 import { settleTopicDates, TopicCooldownError, weatherLimitLabel } from "@/lib/topicRequestPolicy";
-import { requestManualWeather, readFireglowPair, watchManualDay, type ManualProgress } from "@/lib/manualPublicWeather";
+import { requestManualWeather, readFireglowPair, useManualOwner, watchManualDay, type ManualProgress } from "@/lib/manualPublicWeather";
 import { DEFAULT_FORECAST_MODEL } from "@/lib/forecastPolicy";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -186,6 +186,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     process.env.NEXT_PUBLIC_STARPHOTO_FULL_FIREGLOW === "1";
   const model = topicContext.incoming.model ?? (fullPreview ? "gfs" : DEFAULT_FORECAST_MODEL);
   const manual = fullPreview && model === "gfs";
+  const canCollect = useManualOwner(manual);
   const [progress, setProgress] = useState<ManualProgress | null>(null);
   const [manualNotice, setManualNotice] = useState("");
   const manualRef = useRef<AbortController | null>(null);
@@ -245,6 +246,11 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   const outlookDates = useMemo(() => OUTLOOK_DAYS.map((day) => shiftDate(baseDate, day.offset)), [baseDate]);
 
   const refreshPublic = async () => {
+    if (!canCollect) {
+      setManualNotice("本机备源 · 只读预览，采集新预报请使用电脑授权页。");
+      load(activeDates);
+      return;
+    }
     if (manualRef.current) return;
     const controller = new AbortController();
     manualRef.current = controller;
@@ -736,10 +742,10 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
             className="fireglow-refresh"
             onClick={() => manual ? void refreshPublic() : load(activeDates, { force: true })}
             disabled={visibleStatus === "loading" || progress !== null}
-            aria-label="强制刷新火烧云快照"
+            aria-label={manual ? canCollect ? "手动采集" : "重新读取" : "强制刷新火烧云快照"}
           >
             <RefreshCw size={14} className={status === "loading" || progress ? "is-spinning" : ""} aria-hidden="true" />
-            {progress ? "更新中" : visibleStatus === "loading" ? "读取中" : "刷新"}
+            {progress ? "更新中" : visibleStatus === "loading" ? "读取中" : manual ? canCollect ? "手动采集" : "重新读取" : "刷新"}
           </button>
         </div>
       </ProductHeader>
