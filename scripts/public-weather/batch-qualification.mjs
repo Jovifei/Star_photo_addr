@@ -66,7 +66,7 @@ export function catalogueHash(catalogue) {
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
-/** Full Fireglow is an explicit offline trial. Never infer it from a score count. */
+/** Full Fireglow is opt-in. Never infer it from a score count. */
 export function inspectFireglowScope(batch, catalogue) {
   const scope = batch.fireglowScope ?? "regional";
   const ids = Object.keys(batch.fireglow ?? {});
@@ -93,6 +93,10 @@ export function inspectFireglowScope(batch, catalogue) {
 export function validateFireglowTrial(receipt, catalogue, snapshot, date, writable) {
   if ((receipt.fireglowScope ?? "regional") === "regional") return;
   if (writable) throw new Error("Full Fireglow trial requires a separate read-only preview");
+  validateFireglowCatalogue(receipt, catalogue, snapshot, date);
+}
+
+export function validateFireglowCatalogue(receipt, catalogue, snapshot, date) {
   if (receipt.fireglowScope !== "catalogue" || receipt.fireglowSiteCount !== catalogue.length ||
       receipt.fireglowCatalogueHash !== catalogueHash(catalogue) || snapshot.date !== date ||
       snapshot.model !== "gfs" || Object.keys(snapshot.sites ?? {}).length !== catalogue.length) {
@@ -113,6 +117,11 @@ export function validateFireglowTrial(receipt, catalogue, snapshot, date, writab
     fireglow[id] = source.nativeGrid;
   }
   inspectFireglowScope({ ...receipt, cloudSeaScope: "catalogue", fireglow }, catalogue);
+  const recorded = receipt.counters?.[date]?.fireglow;
+  if (recorded && ["morning", "evening"].some((phase, index) =>
+    catalogue.filter(({ id }) => Number.isFinite(snapshot.sites[id][phase].score)).length !== recorded[index])) {
+    throw new Error("Fireglow score count mismatch " + date);
+  }
 }
 
 function padHour(hour) {
@@ -401,7 +410,7 @@ function inspectReceipt(receipt, { dates, catalogue, now, freshMs }) {
  * whole. Any single failure keeps the active pointer unchanged.
  */
 export async function qualifyBatchDirectory({
-  batchDir, stateDir = path.join(batchDir, "state"), dates, catalogue, now = Date.now(), freshMs = PUBLIC_BATCH_LIMITS.freshMs,
+  batchDir, stateDir = path.join(batchDir, "state"), dates, catalogue, fireglowCatalogue, now = Date.now(), freshMs = PUBLIC_BATCH_LIMITS.freshMs,
 }) {
   const issues = [];
   let receipt;
@@ -432,6 +441,17 @@ export async function qualifyBatchDirectory({
     });
     issues.push(...inspected.issues.map((issue) => `${date}: ${issue}`));
     perDate[date] = inspected.summary;
+    if (fireglowCatalogue) {
+      try {
+        const fire = JSON.parse(await readFile(
+          path.join(stateDir, "observing", "fireglow-source-v2-" + date + "-gfs.json"), "utf8"));
+        const counts = receipt.counters?.[date]?.fireglow;
+        if (!Array.isArray(counts) || counts.length !== 2) throw new Error("缺少晨晚统计");
+        validateFireglowCatalogue(receipt, fireglowCatalogue, fire, date);
+      } catch (error) {
+        issues.push(date + " 火烧云全目录校验失败：" + (error.code ?? error.message));
+      }
+    }
   }
   return {
     qualified: issues.length === 0,
@@ -511,7 +531,7 @@ export async function readActivePointer(refreshRoot) {
  * partially written or unqualified batch.
  */
 export async function validateActivePointer({ refreshRoot, now = Date.now(), freshMs = PUBLIC_BATCH_RETENTION.maxAgeMs,
-  previous = false, expectedCatalogue, scoreVersion }) {
+  previous = false, expectedCatalogue, fireglowCatalogue, scoreVersion }) {
   const active = await readActivePointer(refreshRoot);
   const pointer = previous ? active?.previous : active;
   if (previous && !pointer?.digest) throw new Error("没有可验证的上一合格批");
@@ -523,6 +543,9 @@ export async function validateActivePointer({ refreshRoot, now = Date.now(), fre
     if (!(await lstat(batchDir)).isDirectory()) throw new Error("无效的批次目录");
     const raw = JSON.parse(await readFile(path.join(batchDir, "catalogue.json"), "utf8"));
     catalogue = raw.cloudSea;
+    if (fireglowCatalogue && catalogueHash(raw.fireglow) !== catalogueHash(fireglowCatalogue)) {
+      return { valid: false, pointer, issues: ["活动批火烧云目录不符"] };
+    }
     const receipt = JSON.parse(await readFile(path.join(batchDir, "state", "receipt.json"), "utf8"));
     receiptDates = receipt.dates;
   } catch {
@@ -532,7 +555,7 @@ export async function validateActivePointer({ refreshRoot, now = Date.now(), fre
   if (!sameDates(dates, targetDates(new Date(now))) || !Array.isArray(catalogue)) {
     return { valid: false, pointer, issues: ["活动批目录或上海目标日期不符"] };
   }
-  const qualification = await qualifyBatchDirectory({ batchDir, dates, catalogue: expectedCatalogue ?? catalogue, now, freshMs });
+  const qualification = await qualifyBatchDirectory({ batchDir, dates, catalogue: expectedCatalogue ?? catalogue, fireglowCatalogue, now, freshMs });
   const issues = [...qualification.issues];
   if (scoreVersion && qualification.receipt?.contract?.scoreVersion !== scoreVersion) issues.push("评分版本不符");
   if (pointer.digest && pointer.digest !== await batchDigest(refreshRoot, pointer.batch, dates)) issues.push("批次摘要不符");
