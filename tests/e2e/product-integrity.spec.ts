@@ -129,7 +129,9 @@ test("火烧云主要控制遵守紧凑桌面与粗指针触控高度", async ({
   test.skip(testInfo.project.name !== "desktop", "触控高度只需桌面项目验证一次");
   await page.goto("/fireglow");
   const controls = page.locator(".fireglow-controls button:visible");
-  await expect(controls).toHaveCount(7);
+  await expect(page.locator(".fireglow-controls button:visible:not(.fg-open)")).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "两日图览" })).toBeVisible();
+  await expect(controls).toHaveCount(8);
   const heights = await controls.evaluateAll((buttons) =>
     buttons.map((button) => button.getBoundingClientRect().height),
   );

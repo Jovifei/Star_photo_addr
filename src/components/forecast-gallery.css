@@ -17,6 +17,9 @@
   .app-shell > .product-topic-toolbar :is(.fireglow-controls,.cloudsea-controls):has(.fg-open)
     :is(.fireglow-refresh, .cloudsea-refresh) { min-width: 84px; max-width: 84px; padding-inline: 3px; white-space: normal; }
 }
+@media (min-width: 1200px) and (pointer: fine) {
+  .product-topic-toolbar .fg-open { min-height: 32px; font-size: 12px; border-radius: 8px; }
+}
 .fg-open:hover { background: #224964; }
 .fg {
   --tint: #93d5ff; --wash: #1c3346; --ink: #f5f7fb; --dim: #acb7c6; --line: #2a303a;
