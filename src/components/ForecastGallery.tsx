@@ -174,7 +174,11 @@ export function GalleryButton({ render }: {render: () => Omit<GalleryProps,"clos
   }, []);
   return <>
     <button className="fg-open" type="button" aria-haspopup="dialog"
-      aria-label="两日图览" title="对比明天和后天的地点评分" onClick={() => setOpen(true)}>
+      aria-label="两日图览" title="对比明天和后天的地点评分" onClick={event => {
+        // WebKit does not focus tapped buttons. Give the native dialog a return target.
+        event.currentTarget.focus({ preventScroll: true });
+        setOpen(true);
+      }}>
       <ChartNoAxesColumn size={17}/><span>对比</span>
     </button>
     {open && createPortal(<dialog className="fg-dialog" aria-label="明后日多地点对比" ref={show} onClose={() => setOpen(false)}>
