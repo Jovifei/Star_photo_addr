@@ -2,7 +2,7 @@
 import dynamic from "next/dynamic";
 import BasemapPreview from "@/components/BasemapPreview";
 import { settleTopicDates, TopicCooldownError, weatherLimitLabel } from "@/lib/topicRequestPolicy";
-import { requestManualWeather, readFireglowPair, useManualOwner, watchManualDay, type ManualProgress } from "@/lib/manualPublicWeather";
+import { manualFireAge, requestManualWeather, readFireglowPair, useManualOwner, watchManualDay, type ManualProgress } from "@/lib/manualPublicWeather";
 import { DEFAULT_FORECAST_MODEL } from "@/lib/forecastPolicy";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -66,6 +66,7 @@ function outlookScores(
   model: FireGlowSnapshot["model"],
   error: string | undefined,
   now: number,
+  reference: boolean,
 ) {
   const scores: OutlookScore[] = [];
   let hasOlderData = false;
@@ -82,7 +83,7 @@ function outlookScores(
       if (older && sourceTime && source.provider === "Open-Meteo" && source.model === model &&
         source.dataset === "surface" && Number.isFinite(fireGlowSourceTimeAgeMs(sourceTime, now)) &&
         (!oldestRetained || Date.parse(sourceTime) < Date.parse(oldestRetained))) oldestRetained = sourceTime;
-      continue;
+      if (!reference || quality.state !== "expired") continue;
     }
     if (!sourceTime) continue;
     const mean = "meanScore" in window ? window.meanScore : null;
@@ -195,7 +196,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     manual && !topicContext.incoming.night && !topicContext.incoming.forecastTime ? 1 : topicContext.initialRange,
   );
   const [phase, setPhase] = useState<Phase>(topicContext.incoming.phase ?? "evening");
-  const [snapshots, setSnapshots] = useState<Record<string, FireGlowSnapshot | null>>({});
+  const [rawSnapshots, setSnapshots] = useState<Record<string, FireGlowSnapshot | null>>({});
   const [cachedOutlook, setCachedOutlook] = useState<Record<string, FireGlowSnapshot | null>>({});
   const [dateErrors, setDateErrors] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -214,6 +215,10 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   const [comparisonSelection, setComparisonSelection] = useState<[string, string]>(["", ""]);
   const preferredIds = useComparisonCandidateIds();
   const [qualityNow, setQualityNow] = useState<number | null>(null);
+  const manualAge = manual ? manualFireAge(rawSnapshots, qualityNow ?? 0) : "fresh";
+  const reference = manualAge === "reference";
+  const snapshots = useMemo<Record<string, FireGlowSnapshot | null>>(
+    () => manualAge === "unavailable" ? {} : rawSnapshots, [manualAge, rawSnapshots]);
   const loadTokenRef = useRef(0);
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -421,9 +426,9 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       clearTimeout(timer);
       const now = Date.now();
       setQualityNow(now);
-      const expiries = [...Object.values(snapshots), ...Object.values(cachedOutlook)].flatMap((snapshot) =>
+      const expiries = [...Object.values(rawSnapshots), ...Object.values(cachedOutlook)].flatMap((snapshot) =>
         Object.values(snapshot?.provenance?.sourcesBySite ?? {}).flatMap((group) => Array.isArray(group) ? group : [])
-          .map((source) => Date.parse(source?.sourceFetchedAt ?? "") + FIRE_GLOW_FRESH_MS + 1)
+          .flatMap((source) => [FIRE_GLOW_FRESH_MS, 6 * 3600_000].map(ms => Date.parse(source?.sourceFetchedAt ?? "") + ms + 1))
           .filter((expiry) => Number.isFinite(expiry) && expiry > now),
       );
       timer = setTimeout(tick, Math.min(60_000, ...(expiries.map((expiry) => expiry - now))));
@@ -431,7 +436,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     timer = setTimeout(tick, 0);
     document.addEventListener("visibilitychange", tick);
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", tick); };
-  }, [cachedOutlook, snapshots]);
+  }, [cachedOutlook, rawSnapshots]);
 
   const ranked = useMemo<RankedSite[]>(() => {
     if (!directory || !activeDates.some((date) => snapshots[date])) return [];
@@ -489,13 +494,13 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       const retained = cachedOutlook[`${model}|${date}`];
       const loaded = snapshots[date]?.model === model ? snapshots[date] : undefined;
       const snapshot = loaded ?? retained;
-      const { scores, hasOlderData, oldestRetained } = outlookScores(directory ?? [], snapshot, phase, date, model, dateErrors[date], now);
+      const { scores, hasOlderData, oldestRetained } = outlookScores(directory ?? [], snapshot, phase, date, model, dateErrors[date], now, reference);
       const eligible = filterByScoreThreshold(scores, scoreThreshold).sort((a, b) => b.score - a.score);
       return {
         ...day, date, snapshot, eligible, validCount: snapshot ? scores.length : null,
         surfaceCount: snapshot ? Object.values(snapshot.sites).filter((site) => hasFireGlowWindowData(site?.[phase])).length : null,
         pending: (!directory && !directoryError) || (visibleStatus === "loading" && activeDates.includes(date))
-          || (!snapshot && retained === undefined && !dateErrors[date]),
+          || (!manual && !snapshot && retained === undefined && !dateErrors[date]),
         hasOlderData, oldestRetained,
       };
     });
@@ -505,7 +510,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     const commonAfter = highestOutlookScore(days[1].eligible.filter((entry) => commonIds.has(entry.id)));
     const delta = common[0] && commonAfter ? commonAfter.score - common[0].score : null;
     return { days, common, delta };
-  }, [activeDates, cachedOutlook, dateErrors, directory, directoryError, model, now, outlookDates, phase, scoreThreshold, snapshots, visibleStatus]);
+  }, [activeDates, cachedOutlook, dateErrors, directory, directoryError, manual, model, now, outlookDates, phase, reference, scoreThreshold, snapshots, visibleStatus]);
   const activeSnapshotsHaveUsableData = activeDates.some((date) => {
     const snapshot = snapshots[date];
     return snapshot ? hasUsableFireGlowData(snapshot) : false;
@@ -613,14 +618,14 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       <div className="fireglow-outlook-head">
         <strong>{phase === "evening" ? "晚霞" : "朝霞"} · 明后日</strong>
         <span>
-          {outlook.delta === null
+          {reference ? "历史评分 · 仅供参考" : outlook.delta === null
             ? "共同点位最高分差 —"
             : "共同 " + outlook.common.length + " 点 · 最高分后日较明日 " + (outlook.delta > 0 ? "+" : "") + outlook.delta + " 分"}
         </span>
       </div>
       <div className="fireglow-outlook-days">
         {outlook.days.map((day) => {
-          const top = day.pending ? [] : day.eligible.slice(0, 2);
+          const top = day.pending || reference ? [] : day.eligible.slice(0, 2);
           const best = top[0];
           const tied = best ? day.eligible.filter((entry) => entry.score === best.score).length : 0;
           const firstSource = top.reduce<string | null>((oldest, entry) =>
@@ -639,7 +644,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
               </span>)}
               {tied > 1 ? <small>{tied} 点并列首位</small> : null}
               <small>
-                {model.toUpperCase()} · 有效 {day.pending ? "—" : day.validCount ?? "—"}
+                {model.toUpperCase()} · {reference ? "历史评分" : "有效"} {day.pending ? "—" : day.validCount ?? "—"}
                 {" · 地面时段资料 "}{day.pending ? "—" : day.surfaceCount ?? "—"}/{directory?.length ?? "—"}
                 {firstSource ? " · " + OUTLOOK_SOURCE_TIME.format(new Date(firstSource)) + " 采集" : ""}
                 {state ? " · " + state : ""}
@@ -653,7 +658,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
         <div className="fireglow-outlook-head">
           <strong>同一地点两日对比</strong>
           <span aria-live="polite">{!directory || outlook.days.some((day) => day.pending || !day.snapshot)
-            ? "有效共同地点待核" : "有效共同地点 " + outlook.common.length + " 个"}</span>
+            ? "有效共同地点待核" : (reference ? "历史可比地点 " : "有效共同地点 ") + outlook.common.length + " 个"}</span>
         </div>
         {comparisonSites.some(Boolean) ? <>
           <div className="fireglow-outlook-selectors">

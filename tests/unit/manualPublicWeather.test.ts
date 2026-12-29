@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFireglowPair, requestManualWeather, watchManualDay } from "@/lib/manualPublicWeather";
+import { manualFireAge, readFireglowPair, requestManualWeather, watchManualDay } from "@/lib/manualPublicWeather";
+import type { FireGlowSnapshot } from "@/lib/fireglow";
 import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
 
 const dates = ["2026-12-28", "2026-12-29"];
@@ -16,6 +17,19 @@ const response = (date: string, batch: string, scope = "catalogue", body = full(
 
 describe("manual weather preview", () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+  it("separates same-run manual reference from fresh results and drops both beyond retention", () => {
+    const now = Date.parse("2026-12-27T06:00Z");
+    const make = (date: string) => ({ date, model: "gfs", sites: { a: {} },
+      sourceQuality: { staleScope: "site", bySite: { a: { status: "available" } } },
+      provenance: { sourcesBySite: { a: [{ providerRunAt: "2026-12-27T00:00Z", sourceFetchedAt: new Date(now).toISOString(),
+        dataset: "surface", model: "gfs", provider: "Open-Meteo" }] } } }) as unknown as FireGlowSnapshot;
+    const pair = { first: make(dates[0]), second: make(dates[1]) };
+    expect(manualFireAge(pair, now + 1800000)).toBe("fresh");
+    expect(manualFireAge(pair, now + 1800001)).toBe("reference");
+    expect(manualFireAge(pair, now + 21600001)).toBe("unavailable");
+    pair.second.provenance!.sourcesBySite.a[0].providerRunAt = "2026-12-26T18:00Z";
+    expect(manualFireAge(pair, now + 1800001)).toBe("unavailable");
+  });
   it("uses one same-origin manual request followed by status reads and checks Shanghai dates", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-27T15:50Z"));

@@ -1,5 +1,32 @@
 import { localDateKey } from "./nighttime";
 import { useEffect, useState } from "react";
+import { FIRE_GLOW_FRESH_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
+import type { FireGlowSnapshot } from "./fireglow";
+
+// readFireglowPair has already checked the batch header, dates and catalogue.
+// Age alone may permit a separate comparison, never a fresh recommendation.
+export function manualFireAge(pair: Record<string, FireGlowSnapshot | null>, now: number) {
+  const days = Object.values(pair);
+  if (days.length !== 2 || !now) return "unavailable";
+  const times = new Set<string>();
+  const runs = new Set<string>();
+  for (const day of days) {
+    if (!day || day.model !== "gfs" || day.refreshError || day.sourceQuality?.staleScope === "snapshot") return "unavailable";
+    for (const id of Object.keys(day.sites)) {
+      const sources = day.provenance?.sourcesBySite[id];
+      const source = sources?.[0];
+      if (sources?.length !== 1 || !source?.sourceFetchedAt || !source.providerRunAt ||
+          source.provider !== "Open-Meteo" || source.model !== "gfs" || source.dataset !== "surface" ||
+          day.sourceQuality?.bySite[id]?.status !== "available") return "unavailable";
+      times.add(source.sourceFetchedAt);
+      runs.add(source.providerRunAt);
+    }
+  }
+  if (times.size !== 1 || runs.size !== 1) return "unavailable";
+  const age = fireGlowSourceTimeAgeMs([...times][0], now);
+  if (age > 6 * 3600_000) return "unavailable";
+  return age > FIRE_GLOW_FRESH_MS ? "reference" : "fresh";
+}
 
 export function useManualOwner(enabled: boolean) {
   const [owner, setOwner] = useState(false);
