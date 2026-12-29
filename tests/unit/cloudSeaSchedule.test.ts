@@ -13,7 +13,7 @@ describe("manual cloud day scheduling", () => {
     const start = Date.now();
     const schedule = cloudSeaSchedule(delays, delays.length);
     const controller = new AbortController();
-    const actual = [];
+    const actual: number[] = [];
     for (let i = 0; i < delays.length; i++) {
       if (i) await vi.advanceTimersByTimeAsync(elapsed[i - 1]);
       const wait = waitCloudSeaDay(schedule, i, today, controller.signal).then(() => actual.push(Date.now() - start));
