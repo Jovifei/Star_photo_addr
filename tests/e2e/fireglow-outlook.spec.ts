@@ -8,7 +8,7 @@ const directory = JSON.parse(readFileSync(new URL("../../src/data/observingSites
   locations: Array<{ id: string; name: string }>;
 };
 const [first, second, tomorrowOnly, afterOnly] = directory.locations;
-type Scenario = "partial" | "tie" | "old-and-missing";
+type Scenario = "partial" | "tie" | "old-and-missing" | "old-and-fresh" | "different-times";
 
 async function installOutlook(page: Page, scenario: Scenario) {
   const now = new Date();
@@ -32,8 +32,8 @@ async function installOutlook(page: Page, scenario: Scenario) {
       : date === after
         ? [[first, 96], [second, 88], [afterOnly, 100]] as const
         : [[first, 76]] as const;
-    const expired = scenario === "old-and-missing" && date === tomorrow;
-    const sourceFetchedAt = new Date(now.getTime() - (expired ? FIRE_GLOW_FRESH_MS + 1_000 : 0)).toISOString();
+    const expired = (scenario === "old-and-missing" || scenario === "old-and-fresh") && date === tomorrow;
+    const sourceFetchedAt = new Date(now.getTime() - (expired ? FIRE_GLOW_FRESH_MS + 1_000 : scenario === "different-times" && date === after ? 600_000 : 0)).toISOString();
     const source = { provider: "Open-Meteo", dataset: "surface", model, sourceFetchedAt, providerRunAt: null, observedAt: null };
     return route.fulfill({ json: {
       date, model, generatedAt: now.toISOString(), source: "outlook test", stale: false,
@@ -55,7 +55,7 @@ async function installOutlook(page: Page, scenario: Scenario) {
   await page.goto("/fireglow?model=icon");
   const outlook = page.getByRole("region", { name: "火烧云明后日比较" });
   return {
-    outlook, tomorrow, after, requests,
+    outlook, tomorrow, after, requests, now,
     tomorrowButton: outlook.getByRole("button", { name: /明日/ }),
     afterButton: outlook.getByRole("button", { name: /后日/ }),
   };
@@ -140,4 +140,67 @@ test("火烧云过期来源和缓存缺失分别标明，取消共同点位差�
   await expect(afterButton).toContainText("有效 —");
   await expect(outlook).toContainText("共同点位最高分差 —");
   expect(requests.some((url) => url.searchParams.has("refresh"))).toBe(false);
+});
+
+test("两日图览保留仅单日有分的火烧云点，支持按名搜索与键盘退出", async ({page}) => {
+  const {afterButton} = await installOutlook(page, "partial");
+  await expect(afterButton).toContainText(afterOnly.name);
+  await page.getByRole("button",{name:"两日图览"}).click();
+  const dialog = page.getByRole("dialog", {name:"明后日多地点对比"});
+  await expect(dialog.locator(".fg-facts strong")).toHaveText("99");
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["3","2"]);
+  await dialog.getByRole("searchbox").fill(tomorrowOnly.name);
+  await dialog.locator(".fg-row").first().click();
+  await dialog.getByRole("group",{name:"选择日期"}).getByRole("button",{name:/后天/}).click();
+  await expect(dialog.locator("h2")).toHaveText(tomorrowOnly.name);
+  await expect(dialog.locator(".fg-facts strong")).toHaveText("—");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"两日图览"})).toBeFocused();
+});
+
+test("两日图览不把火烧云旧值和缺槽展示为有效分数", async ({page}) => {
+  await installOutlook(page, "old-and-missing");
+  await page.getByRole("button",{name:"两日图览"}).click();
+  const dialog = page.getByRole("dialog", {name:"明后日多地点对比"});
+  await expect(dialog.locator(".fg-note")).toHaveText("旧数据不参与对比");
+  await expect(dialog.locator(".fg-number")).toHaveCount(0);
+  await dialog.getByRole("group",{name:"选择日期"}).getByRole("button",{name:/后天/}).click();
+  await expect(dialog.locator(".fg-note")).toHaveText("暂无该日快照");
+  await expect(dialog.locator("summary")).toContainText("时间未知");
+});
+
+test("火烧云图览区分两日采集时间和局部搜索，零分参与交集", async ({page}) => {
+  const { now, afterButton } = await installOutlook(page, "different-times");
+  await expect(afterButton).toContainText(afterOnly.name);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button",{name:"两日图览"}).click();
+  const dialog = page.getByRole("dialog",{name:"明后日多地点对比"});
+  const format = new Intl.DateTimeFormat("zh-CN", {
+    timeZone:"Asia/Shanghai", month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit", hourCycle:"h23",
+  });
+  await dialog.locator("summary").click();
+  await expect(dialog.locator(".fg-time").first()).toContainText(format.format(now));
+  await expect(dialog.locator(".fg-time").last()).toContainText(format.format(now.getTime() - 600_000));
+  await dialog.getByRole("button",{name:"朝霞",exact:true}).click();
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["3","1"]);
+  await dialog.getByRole("searchbox").fill(first.name);
+  const firstRow = dialog.locator(".fg-row").first();
+  await expect(firstRow.locator(".fg-track span").first()).toHaveCSS("animation-name","none");
+  await expect(firstRow).not.toContainText("最高");
+  await firstRow.click();
+  await expect(dialog.locator(".fg-facts strong")).toHaveText("0");
+});
+
+test("火烧云图览一新一旧时只显示新数据，旧时间单独标记", async ({page}) => {
+  const { afterButton } = await installOutlook(page,"old-and-fresh");
+  await expect(afterButton).toContainText(afterOnly.name);
+  await page.getByRole("button",{name:"两日图览"}).click();
+  const dialog = page.getByRole("dialog",{name:"明后日多地点对比"});
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["0","0"]);
+  await expect(dialog.locator("summary")).toContainText("旧");
+  await dialog.getByRole("group",{name:"选择日期"}).getByRole("button",{name:/后天/}).click();
+  await expect(dialog.locator(".fg-stats b")).toHaveText(["3","0"]);
+  await expect(dialog.locator(".fg-facts strong")).toHaveText("100");
+  await expect(dialog.locator("summary")).not.toContainText("旧");
 });

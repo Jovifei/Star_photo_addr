@@ -16,6 +16,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sunrise, Sunset, Flame, RefreshCw } from "lucide-react";
 import { createMapViewFocus } from "@/lib/mapViewFocus";
 import ProductHeader from "@/components/ProductHeader";
+import NavTabs from "@/components/NavTabs";
+import { GalleryButton } from "@/components/ForecastGallery";
 import type { ObservingSite } from "@/lib/types";
 import type { FireGlowProbabilityLevel, FireGlowSnapshot, FireGlowWindowScore } from "@/lib/fireglow";
 import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality, fireGlowSourceTimeAgeMs } from "@/lib/fireglowQuality";
@@ -49,6 +51,12 @@ type OutlookScore = {
   peakTime: string | null;
   sourceTime: string;
 };
+
+function earliestSource(points: OutlookScore[]) {
+  const times = points.map(point => Date.parse(point.sourceTime));
+  return times.length && times.every(Number.isFinite)
+    ? OUTLOOK_SOURCE_TIME.format(Math.min(...times)) : null;
+}
 
 function OutlookMetrics({ point }: { point: OutlookScore }) {
   return <span className="fireglow-outlook-metrics">
@@ -617,8 +625,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
           const top = day.pending ? [] : day.eligible.slice(0, 2);
           const best = top[0];
           const tied = best ? day.eligible.filter((entry) => entry.score === best.score).length : 0;
-          const firstSource = top.reduce<string | null>((oldest, entry) =>
-            !oldest || Date.parse(entry.sourceTime) < Date.parse(oldest) ? entry.sourceTime : oldest, null);
+          const firstSource = earliestSource(top);
           const state = directoryError ? "点位目录不可用" : day.pending ? "读取中" : day.hasOlderData ? "存在旧数据"
             : day.validCount === null ? "快照暂缺"
             : !day.validCount ? "当前时段无有效评分"
@@ -635,7 +642,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
               <small>
                 {model.toUpperCase()} · 有效 {day.pending ? "—" : day.validCount ?? "—"}
                 {" · 地面时段资料 "}{day.pending ? "—" : day.surfaceCount ?? "—"}/{directory?.length ?? "—"}
-                {firstSource ? " · " + OUTLOOK_SOURCE_TIME.format(new Date(firstSource)) + " 采集" : ""}
+                {firstSource ? " · " + firstSource + " 采集" : ""}
                 {state ? " · " + state : ""}
                 {day.oldestRetained ? " · 旧数据采集 " + OUTLOOK_SOURCE_TIME.format(new Date(day.oldestRetained)) : ""}
               </small>
@@ -741,6 +748,28 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
             <RefreshCw size={14} className={status === "loading" || progress ? "is-spinning" : ""} aria-hidden="true" />
             {progress ? "更新中" : visibleStatus === "loading" ? "读取中" : "刷新"}
           </button>
+          <GalleryButton render={() => ({
+            topic: "fireglow", sites: catalogue, phase, onPhase: setPhase,
+            initialId: selectedId, initialDay: rangeMode === 2 ? 1 : 0,
+            source: model.toUpperCase(), navigation: <NavTabs />,
+            days: outlook.days.map(day => ({
+              date: day.date, reason: id => comparisonReason(day, id),
+              collectedAt: day.pending ? null : earliestSource(day.eligible),
+              retainedAt: !day.pending && day.oldestRetained ? OUTLOOK_SOURCE_TIME.format(new Date(day.oldestRetained)) : null,
+              status: day.pending ? "读取中" : !day.snapshot ? "暂无该日快照"
+                : day.eligible.length ? "仅展示来源有效且达到 " + scoreThreshold + " 分的点位"
+                : day.hasOlderData ? "旧数据不参与对比" : "没有达到门槛的有效评分",
+              values: new Map((day.pending ? [] : day.eligible).map(point => {
+                const window = day.snapshot?.sites[point.id]?.[phase];
+                return [point.id, { score: point.score, time: point.peakTime, facts: window?.reason,
+                  clouds: [window?.highCloud, window?.midCloud, window?.lowCloud] }];
+              })),
+            })),
+            onMap: (id, offset) => {
+              const site = catalogue.find(site => site.id === id);
+              if (site) { changeRange(offset); focusSite(site); }
+            },
+          })} />
         </div>
       </ProductHeader>
       {manual && (progress || manualNotice) && (
