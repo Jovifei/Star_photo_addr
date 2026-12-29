@@ -48,6 +48,12 @@
 .workspace-commandbar .search-only-row {
   flex-wrap: wrap;
 }
+
+@media (min-width: 1200px) {
+  .workspace-commandbar .search-only-row { align-items: center; }
+  .workspace-commandbar .search-box { height: 52px; padding-inline: 12px; }
+  .workspace-commandbar .search-box input { min-width: 0; }
+}
 .workspace-commandbar .recommendation-quick-controls {
   flex: 1 1 915px;
 }
