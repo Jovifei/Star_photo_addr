@@ -142,7 +142,8 @@
     padding-block: 5px;
     gap: 1px;
     max-width: none;
-    padding-inline: 4px;
+    /* Keep all 73px for a two-digit date range on 320px screens. */
+    padding-inline: 0;
     white-space: normal;
   }
 
