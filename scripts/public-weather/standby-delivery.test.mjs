@@ -46,6 +46,8 @@ test("two-day delivery binds recipient, challenge, dates, integrity and common s
     d => { d.snapshots[dates[0]].generatedAt = new Date(now + 1).toISOString(); },
     d => { d.snapshots[dates[0]].generatedAt = new Date(now - 1000).toISOString(); },
     d => { d.snapshots[dates[1]].sites["0"].morning.coverage.surfaceValidHours = 3; },
+    d => { d.snapshots[dates[0]].sites["0"].morning.coverage.scoreableHours = 2; },
+    d => { d.snapshots[dates[1]].sites["0"].evening.coverage.scoreableHours = 1; },
     d => { d.receipt.completeness.byDate[dates[1]].cloudSea.bothCompleteSites = 53; },
     d => { d.receipt.completeness.byDate[dates[0]].perSite["1"].pressure.evening.full17Hours = 2; },
   ]) {
@@ -53,6 +55,10 @@ test("two-day delivery binds recipient, challenge, dates, integrity and common s
     change(invalid);
     assert.throws(() => signPair(invalid, catalogue, job, now, privateKey));
   }
+  const minimum = structuredClone(q);
+  minimum.snapshots[dates[0]].sites["0"].morning.coverage.scoreableHours = 3;
+  minimum.snapshots[dates[1]].sites["0"].evening.coverage.scoreableHours = 2;
+  assert.doesNotThrow(() => signPair(minimum, catalogue, job, now, privateKey));
   assert.equal(pair.bytes.includes("private"), false);
   assert.throws(() => verify(pair, { ...job, challenge: randomUUID() }));
   assert.throws(() => verify(pair, job, now + 120000));

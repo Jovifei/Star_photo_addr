@@ -51,6 +51,7 @@ function payload(q, catalogue, job, now) {
         coverage[i].pressureSites++;
         coverage[i].full17Sites++;
         if (score !== null) {
+          check(hours.scoreableHours * 2 > expected);
           check(Number.isFinite(score) && score >= 0 && score <= 100);
           counts[i]++;
         }
