@@ -2,6 +2,31 @@
 
 /* Replace the four square channel tiles with readable horizontal percentage bars. */
 
+/* Let simultaneous failures share one lane, even when either message wraps.
+   Leaflet panes and map controls stay in their existing absolute layers. */
+.map-stage .map-canvas:has(> .map-tile-error):has(> .cloud-overlay-error)
+  > :is(.map-tile-error, .cloud-overlay-error) {
+  position: relative;
+  inset: auto;
+  transform: none;
+  margin: 8px max(10px, env(safe-area-inset-right)) 0 auto;
+  width: min(300px, calc(100% - 84px));
+  max-width: none;
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.map-stage .map-canvas .cloud-overlay-error button { min-height: 44px; }
+
+/* On shallow desktops keep both recovery actions reachable above the timeline. */
+@media (min-width: 1200px) and (max-height: 700px) {
+  .workspace-canvas:has(.map-canvas > .map-tile-error):has(.cloud-overlay-error) {
+    overflow-y: auto;
+  }
+  .workspace-canvas .map-stage:has(.map-tile-error):has(.cloud-overlay-error) {
+    min-height: 220px;
+  }
+}
+
 /* P4-A: low-frequency map references live in one disclosure surface. The
    child components still own their content; this wrapper only changes where
    they are laid out so legacy canvas offsets cannot leak into the inspector

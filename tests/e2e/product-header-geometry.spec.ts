@@ -78,6 +78,21 @@ test("four peer products retain the same compact header and navigation geometry"
           const search = (await page.locator(".topic-map-search").boundingBox())!;
           expect(toolbarGeometry.top - search.y - search.height).toBeLessThanOrEqual(8);
         }
+        if (width === 320) {
+          // Exercise a wide 11-character date even in months with single-digit days.
+          const range = dates.last().locator("small");
+          await range.evaluate((label) => {
+            label.textContent = "12.29–12.31";
+            label.style.fontFamily = "monospace";
+          });
+          const size = await range.evaluate((label) => ({
+            height: label.getBoundingClientRect().height,
+            line: parseFloat(getComputedStyle(label).lineHeight),
+            overflow: label.scrollWidth - label.clientWidth,
+          }));
+          expect(size.height).toBeLessThanOrEqual(size.line + 1);
+          expect(size.overflow).toBeLessThanOrEqual(1);
+        }
       }
     }
   }
