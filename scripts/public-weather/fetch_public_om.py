@@ -64,6 +64,9 @@ class TrafficBudget:
             entry = self.objects.setdefault(path, {
                 "path": path, "bytes": 0, "etag": str(etag), "rangeRequests": 0, "rangeBytes": 0,
             })
+            if entry["etag"] and (entry["etag"] != str(etag) or
+                                  (size is not None and entry.get("size", int(size)) != int(size))):
+                raise RuntimeError("Open Data object changed during the batch")
             entry["etag"] = str(etag)
             if size is not None:
                 entry["size"] = int(size)
@@ -416,11 +419,30 @@ def grid_record(point, terrain, fields, domain):
     }
 
 
+def same_source(reader, previous, reference, days, surface_path, pressure_times):
+    """Only use provider URLs we construct. Never fetch a URL from a receipt."""
+    if (previous.get("dates") != [day.isoformat() for day in days] or
+            previous.get("runAt") != utc_text(reference)):
+        return False
+    for domain in (SURFACE, PRESSURE):
+        reader.size(f"{BUCKET}/data/{domain}/static/HSURF.om")
+    for field in SURFACE_FIELDS:
+        reader.size(surface_path + field + ".om")
+    for valid in pressure_times:
+        reader.size(spatial_url(reference, valid))
+
+    def identity(objects):
+        return sorted((item["path"], item["etag"], item["size"]) for item in objects)
+
+    return identity(reader.budget.object_report()) == identity(previous["sourceObjects"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("catalogue", type=Path, help="JSON with cloudSea and fireglow catalogue arrays")
     parser.add_argument("output", type=Path, help="new path for normalized weather JSON")
     parser.add_argument("--date", action="append", required=True, type=date.fromisoformat)
+    parser.add_argument("--previous-receipt", type=Path, help="skip unchanged local manual batches")
     parser.add_argument("--tile", nargs=2, type=int, metavar=("ROW", "COLUMN"),
                         help="restrict to one diagnostic GFS025 20-cell tile; by default all CloudSea sites are fetched")
     parser.add_argument("--all-fireglow", action="store_true",
@@ -457,6 +479,13 @@ def main():
         timeline = [parse_utc(t) for t in surface_meta["valid_times"]]
         if parse_utc(surface_meta["reference_time"]) != reference or not set(SURFACE_FIELDS).issubset(surface_meta["variables"]):
             raise RuntimeError("Published surface run identity or required variables changed")
+        if args.previous_receipt:
+            previous = json.loads(args.previous_receipt.read_text(encoding="utf-8"))
+            if timeline[timeline.index(times[0]):][:len(times)] != times:
+                raise RuntimeError("Native GFS surface run has missing or non-hourly valid times")
+            if same_source(reader, previous, reference, days, surface_path, pressure_times):
+                print("Unchanged source", json.dumps(budget.report()), flush=True)
+                return
     start = timeline.index(times[0])
     stop = start + len(times)
     if timeline[start:stop] != times:
