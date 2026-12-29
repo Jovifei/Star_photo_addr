@@ -16,6 +16,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sunrise, Sunset, Flame, RefreshCw } from "lucide-react";
 import { createMapViewFocus } from "@/lib/mapViewFocus";
 import ProductHeader from "@/components/ProductHeader";
+import NavTabs from "@/components/NavTabs";
+import { GalleryButton } from "@/components/ForecastGallery";
 import type { ObservingSite } from "@/lib/types";
 import type { FireGlowProbabilityLevel, FireGlowSnapshot, FireGlowWindowScore } from "@/lib/fireglow";
 import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality, fireGlowSourceTimeAgeMs } from "@/lib/fireglowQuality";
@@ -741,6 +743,26 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
             <RefreshCw size={14} className={status === "loading" || progress ? "is-spinning" : ""} aria-hidden="true" />
             {progress ? "更新中" : visibleStatus === "loading" ? "读取中" : "刷新"}
           </button>
+          <GalleryButton render={() => ({
+            topic: "fireglow", sites: catalogue, phase, onPhase: setPhase,
+            initialId: selectedId, initialDay: rangeMode === 2 ? 1 : 0,
+            source: model.toUpperCase(), navigation: <NavTabs />,
+            days: outlook.days.map(day => ({
+              date: day.date, reason: id => comparisonReason(day, id),
+              status: day.pending ? "读取中" : !day.snapshot ? "暂无该日快照"
+                : day.eligible.length ? "仅展示来源有效且达到 " + scoreThreshold + " 分的点位"
+                : day.hasOlderData ? "旧数据不参与对比" : "没有达到门槛的有效评分",
+              values: new Map((day.pending ? [] : day.eligible).map(point => {
+                const window = day.snapshot?.sites[point.id]?.[phase];
+                return [point.id, { score: point.score, time: point.peakTime, facts: window?.reason,
+                  clouds: [window?.highCloud, window?.midCloud, window?.lowCloud] }];
+              })),
+            })),
+            onMap: (id, offset) => {
+              const site = catalogue.find(site => site.id === id);
+              if (site) { changeRange(offset); focusSite(site); }
+            },
+          })} />
         </div>
       </ProductHeader>
       {manual && (progress || manualNotice) && (

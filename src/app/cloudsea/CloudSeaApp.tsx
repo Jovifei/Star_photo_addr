@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import { createMapViewFocus } from "@/lib/mapViewFocus";
 import ProductHeader from "@/components/ProductHeader";
+import NavTabs from "@/components/NavTabs";
+import { GalleryButton } from "@/components/ForecastGallery";
 import { CLOUD_SEA_SITES, type CloudSeaSite } from "@/lib/cloudseaSites";
 import {
   CLOUD_SEA_EMPTY_WINDOW,
@@ -41,7 +43,7 @@ import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
 import { selectCloudSeaWindow } from "@/lib/cloudseaWindowSelection";
-import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, describeCloudSeaCoverageFallback, type OutlookOffset } from "./CloudSeaOutlook";
+import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, cloudGalleryDay, describeCloudSeaCoverageFallback, type OutlookOffset } from "./CloudSeaOutlook";
 import "./cloudsea.css";
 
 const CloudSeaSiteDetail = dynamic(() => import("./CloudSeaSiteDetail"), {
@@ -874,12 +876,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       void fetchSnapshots();
     }
   };
+  const comparisonDays = CLOUD_SEA_OUTLOOK_DAYS.map((day, index) => {
+    const date = outlookDates[index];
+    return { ...day, date, snapshot: snapshots[date] ?? (outlookSettled[model + "|" + date] ? null : undefined) };
+  });
   const outlook = (
     <CloudSeaOutlook
-      days={CLOUD_SEA_OUTLOOK_DAYS.map((day, index) => {
-        const date = outlookDates[index];
-        return { ...day, date, snapshot: snapshots[date] ?? (outlookSettled[model + "|" + date] ? null : undefined) };
-      })}
+      days={comparisonDays}
       phase={phase}
       model={model}
       range={range}
@@ -956,6 +959,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               ? manualProgress.totalHours > 0 ? `更新中 ${manualProgress.doneHours}/${manualProgress.totalHours}` : "正在准备更新..."
               : refreshing ? "正在计算..." : cooling && !manualPublicWeather ? "冷却中" : "更新数据"}</span>
           </button>
+          {nativePressureModel && <GalleryButton render={() => ({
+            topic: "cloudsea", sites: CLOUD_SEA_SITES, phase, onPhase: setPhase,
+            initialId: selectedSiteId, initialDay: range === 2 ? 1 : 0,
+            source: model.toUpperCase(), navigation: <NavTabs />,
+            days: comparisonDays.map(day => cloudGalleryDay(day, phase, model, scoreThreshold)),
+            onMap: (id, offset) => openOutlook(offset, id),
+          })} />}
         </div>
       </ProductHeader>
       {manualNotice && <p role="status" className="location-transfer-notice">{manualNotice}</p>}

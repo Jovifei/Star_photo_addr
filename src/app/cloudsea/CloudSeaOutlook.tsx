@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { GalleryDay } from "@/components/ForecastGallery";
 
 import {
   hasCompleteCloudSeaCoverage,
@@ -104,6 +105,23 @@ function WindowMetrics({ window }: { window: CloudSeaWindowScore }) {
     {Number.isFinite(window.peakScore) ? <span>峰值 {window.peakScore}/100</span> : null}
     <span>最佳时刻 {window.peakTime ?? "—"}</span>
   </small>;
+}
+
+export function cloudGalleryDay(day: OutlookDay, phase: "morning" | "evening", model: string, threshold: number): GalleryDay {
+  const summary = day.snapshot?.date === day.date && day.snapshot.model === model
+    ? summarizeDay(day.snapshot, phase, threshold) : null;
+  const eligible = summary && !summary.reference ? summary.eligible : [];
+  const reason = (id: string) => comparisonMessage({ ...day, summary }, id, phase, threshold);
+  return {
+    date: day.date, reason,
+    status: summary && !summary.reference
+      ? [summary.status, summary.collectedAt, threshold ? "门槛 " + threshold + " 分" : ""].filter(Boolean).join(" · ")
+      : reason(""),
+    values: new Map(eligible.map(({ site, window }) => [site.id,
+      { score: window.score!, time: window.peakTime, facts: window.summary,
+        clouds: [window.highCloud, window.midCloud, window.lowCloud] }])),
+    layers: summary && !summary.reference ? day.snapshot?.pressureFull17?.completeSites : undefined,
+  };
 }
 
 export default function CloudSeaOutlook({

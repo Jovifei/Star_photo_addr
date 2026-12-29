@@ -141,3 +141,29 @@ test("火烧云过期来源和缓存缺失分别标明，取消共同点位差�
   await expect(outlook).toContainText("共同点位最高分差 —");
   expect(requests.some((url) => url.searchParams.has("refresh"))).toBe(false);
 });
+
+test("两日图览保留仅单日有分的火烧云点，支持按名搜索与键盘退出", async ({page}) => {
+  const {afterButton} = await installOutlook(page, "partial");
+  await expect(afterButton).toContainText(afterOnly.name);
+  await page.getByRole("button",{name:"两日图览"}).click();
+  const dialog = page.getByRole("dialog", {name:"明后日多地点对比"});
+  await expect(dialog.locator(".fg-facts strong")).toHaveText("99");
+  await dialog.getByRole("searchbox").fill(tomorrowOnly.name);
+  await dialog.locator(".fg-row").first().click();
+  await dialog.getByRole("group",{name:"选择日期"}).getByRole("button",{name:/后天/}).click();
+  await expect(dialog.locator("h2")).toHaveText(tomorrowOnly.name);
+  await expect(dialog.locator(".fg-facts strong")).toHaveText("—");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"两日图览"})).toBeFocused();
+});
+
+test("两日图览不把火烧云旧值和缺槽展示为有效分数", async ({page}) => {
+  await installOutlook(page, "old-and-missing");
+  await page.getByRole("button",{name:"两日图览"}).click();
+  const dialog = page.getByRole("dialog", {name:"明后日多地点对比"});
+  await expect(dialog.locator(".fg-note")).toHaveText("旧数据不参与对比");
+  await expect(dialog.locator(".fg-number")).toHaveCount(0);
+  await dialog.getByRole("group",{name:"选择日期"}).getByRole("button",{name:/后天/}).click();
+  await expect(dialog.locator(".fg-note")).toHaveText("暂无该日快照");
+});
