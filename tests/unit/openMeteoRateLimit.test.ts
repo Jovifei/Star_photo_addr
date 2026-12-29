@@ -105,6 +105,57 @@ describe("shared free-tier forecast budget", () => {
     return directory;
   }
 
+  const day = Array.from({ length: 3 }, () => [probeUrl(18, 75), probeUrl(18, 6)]).flat();
+
+  it("records shadow estimates separately from actual usage and never logs URLs", async () => {
+    vi.stubEnv("STARPHOTO_BATCH_BUDGET", "shadow");
+    vi.stubEnv("STARPHOTO_OPEN_METEO_METRICS", "1");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    const q = await import("@/lib/openMeteoQuota");
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+    await q.withOpenMeteoBatch(day, async ticket => {
+      for (const url of day) await q.requestOpenMeteo(url, {}, 1, ticket);
+    });
+    expect(log).toHaveBeenCalledWith("[open-meteo-batch]", { shadow: true, estimate: 459, delay: 0, dispatched: 459 });
+    expect(JSON.stringify(log.mock.calls)).not.toContain("latitude=");
+  });
+
+  it("projects two days without sending or charging, and protects a live reservation from other routes and retries", async () => {
+    const q = await import("@/lib/openMeteoQuota");
+    const provider = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", provider);
+    expect(q.projectOpenMeteoDays(day, 2)).toEqual({ units: 918, delays: [0, 60000] });
+    expect(q.projectOpenMeteoDays(day, 3)?.delays).toEqual([0, 60000, 120000]);
+    await q.withOpenMeteoBatch(day, async ticket => {
+      await expect(q.withOpenMeteoBatch(day, async () => "busy")).rejects.toMatchObject({ limitSource: "local-budget" });
+      await expect(q.requestOpenMeteo(day[0], {})).rejects.toMatchObject({ limitSource: "local-budget" });
+      await expect(q.requestOpenMeteo(day[0], {}, 2, ticket)).rejects.toMatchObject({ limitSource: "local-budget" });
+      expect(provider).not.toHaveBeenCalled();
+      await Promise.all(day.map(url => q.requestOpenMeteo(url, {}, 1, ticket)));
+      expect(ticket).toMatchObject({ remaining: 0, dispatched: 4590 });
+    });
+    expect(provider).toHaveBeenCalledTimes(6);
+  });
+
+  it("releases only unspent credits on cancel and keeps the charged attempt after restart", async () => {
+    const directory = durableQuota();
+    const provider = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", provider);
+    try {
+      const q = await import("@/lib/openMeteoQuota");
+      await expect(q.withOpenMeteoBatch(day, async ticket => {
+        await q.requestOpenMeteo(day[0], {}, 1, ticket);
+        return q.requestOpenMeteo(day[1], { signal: AbortSignal.abort() }, 1, ticket);
+      })).rejects.toMatchObject({ name: "AbortError" });
+      await q.requestOpenMeteo(day[0], {});
+      vi.resetModules();
+      const restarted = await import("@/lib/openMeteoQuota");
+      await expect(restarted.withOpenMeteoBatch(day, async () => null)).rejects.toMatchObject({ retryAfterMs: 60_000 });
+      expect(provider).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(fs.readFileSync(path.join(directory, "weather-quota-ledger-v1.json"), "utf8")).monthWeight).toBe(2700);
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+
   it("keeps minute dispatches across restart and reserves before calling the provider", async () => {
     const directory = durableQuota();
     const upstream = vi.fn(async () => {

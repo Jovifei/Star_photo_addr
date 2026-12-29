@@ -23,6 +23,7 @@ type OpenMeteoRequest = {
   weight: number;
 };
 type OpenMeteoSlot = {
+  reservation?: OpenMeteoReservation;
   run: () => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
@@ -33,6 +34,7 @@ type OpenMeteoSlot = {
 
 function newOpenMeteoPool() {
   return {
+    reserved: 0,
     active: 0,
     cooldownUntil: 0,
     dailyLimit: false,
@@ -103,7 +105,7 @@ function saveLedger(now: number, dispatched: Array<{ at: number; weight: number 
   const temporary = ledgerFile + "." + process.pid + "." + randomUUID() + ".tmp";
   try {
     fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });
-    fs.writeFileSync(temporary, JSON.stringify({ version: 1, updatedAt: now, month, monthWeight, dispatched }));
+    fs.writeFileSync(temporary, JSON.stringify({ version: 1, updatedAt: now, month, monthWeight, dispatched }), { flush: true });
     fs.renameSync(temporary, ledgerFile);
     return true;
   } catch {
@@ -138,13 +140,16 @@ function currentWindowWeight(now: number, ms: number): number {
     now - entry.at < ms ? sum + entry.weight : sum, 0);
 }
 
-function budgetDelay(now: number, weight: number) {
-  let requiredMs = 0;
+function budgetDelay(now: number, weight: number, planned: { at: number; weight: number }[] = []) {
+  const monthWeight = openMeteoPool.month === shanghaiMonth(now) ? openMeteoPool.monthWeight : 0;
+  const committed = planned.filter(p => shanghaiMonth(p.at) === shanghaiMonth(now)).reduce((n, p) => n + p.weight, 0);
+  let requiredMs = monthWeight + committed + weight > OPEN_METEO_MONTH_LIMIT ? nextShanghaiMonth(now) - now : 0;
   for (const { ms, limit } of OPEN_METEO_WINDOWS) {
-    let excess = currentWindowWeight(now, ms) + weight - limit;
+    const pending = planned.reduce((n, p) => now - p.at < ms ? n + p.weight : n, 0);
+    let excess = currentWindowWeight(now, ms) + pending + weight - limit;
     if (excess <= 0) continue;
     let delay = ms;
-    for (const entry of openMeteoPool.dispatched) {
+    for (const entry of openMeteoPool.dispatched.concat(planned)) {
       if (now - entry.at >= ms) continue;
       excess -= entry.weight;
       if (excess > 0) continue;
@@ -154,6 +159,56 @@ function budgetDelay(now: number, weight: number) {
     requiredMs = Math.max(requiredMs, delay);
   }
   return requiredMs;
+}
+
+// One Next server owns the ledger. The snapshot worker calls it over HTTP.
+// Reserve synchronously before starting any worker, charge only at dispatch.
+// On restart every request that could have left is already in the disk ledger.
+export type OpenMeteoReservation = { remaining: number; dispatched: number };
+
+function batchWeight(urls: string[]) {
+  return urls.reduce((sum, url) => sum + meteoRequest(url).weight, 0);
+}
+
+// Read-only estimate. No permit is issued until the individual date starts.
+export function projectOpenMeteoDays(urls: string[], days: number) {
+  const pool = openMeteoPool;
+  const now = Date.now();
+  const weight = batchWeight(urls);
+  if (pool.ledgerInvalid || now < pool.lastLedgerAt || weight > OPEN_METEO_WINDOWS[0].limit) return null;
+  const planned: { at: number; weight: number }[] = [];
+  let at = Math.max(now, pool.cooldownUntil);
+  for (let day = 0; day < days; day++) {
+    at += budgetDelay(at, weight + pool.reserved, planned);
+    if (budgetDelay(at, weight + pool.reserved, planned)) return null;
+    planned.push({ at, weight });
+  }
+  return { units: weight * days / 10, delays: planned.map(p => p.at - now) };
+}
+
+export async function withOpenMeteoBatch<T>(
+  urls: string[], run: (reservation: OpenMeteoReservation) => Promise<T>,
+): Promise<T> {
+  const pool = openMeteoPool;
+  const now = Date.now();
+  if (pool.ledgerInvalid || now < pool.lastLedgerAt) throw new OpenMeteoRateLimitError(60_000, false, "local-storage");
+  const weight = batchWeight(urls);
+  const delay = budgetDelay(now, pool.reserved + weight);
+  const shadow = process.env.STARPHOTO_BATCH_BUDGET === "shadow";
+  const limit = currentOpenMeteoRateLimit();
+  if (limit && (shadow || limit.retryAfterMs >= delay)) throw limit;
+  if (!shadow && delay > 0) throw new OpenMeteoRateLimitError(delay, false, "local-budget");
+  const reservation = { remaining: shadow ? 0 : weight, dispatched: 0 };
+  pool.reserved += reservation.remaining;
+  try {
+    return await run(reservation);
+  } finally {
+    if (process.env.STARPHOTO_OPEN_METEO_METRICS === "1") {
+      console.info("[open-meteo-batch]", { shadow, estimate: weight / 10, delay, dispatched: reservation.dispatched / 10 });
+    }
+    pool.reserved -= reservation.remaining;
+    reservation.remaining = 0;
+  }
 }
 
 function logOpenMeteoUsage(event: string, request: OpenMeteoRequest, values: Record<string, number | string | null>): void {
@@ -246,8 +301,8 @@ function drainOpenMeteoQueue(): void {
       while (pool.dispatched.length && now - pool.dispatched[0].at >= dayMs) pool.dispatched.shift();
       const month = shanghaiMonth(now);
       const monthWeight = pool.month === month ? pool.monthWeight : 0;
-      const monthlyDelay = monthWeight + task.request.weight > OPEN_METEO_MONTH_LIMIT ? nextShanghaiMonth(now) - now : 0;
-      const delay = Math.max(budgetDelay(now, task.request.weight), monthlyDelay);
+      const covered = Math.min(task.reservation?.remaining ?? 0, task.request.weight);
+      const delay = budgetDelay(now, pool.reserved + task.request.weight - covered);
       if (delay > 0) {
         task.rejectLimit(delay, false, "local-budget");
         continue;
@@ -259,6 +314,11 @@ function drainOpenMeteoQueue(): void {
         continue;
       }
       pool.dispatched = dispatched;
+      if (task.reservation) {
+        task.reservation.remaining -= covered;
+        task.reservation.dispatched += task.request.weight;
+      }
+      pool.reserved -= covered;
       pool.month = month;
       pool.monthWeight = total;
       pool.lastLedgerAt = now;
@@ -273,7 +333,7 @@ function drainOpenMeteoQueue(): void {
 
 export function withOpenMeteoProviderSlot<T>(
   run: () => Promise<T>,
-  options: { signal?: AbortSignal | null; request?: OpenMeteoRequest } = {},
+  options: { signal?: AbortSignal | null; request?: OpenMeteoRequest; reservation?: OpenMeteoReservation } = {},
 ): Promise<T> {
   const { signal, request } = options;
   const limit = currentOpenMeteoRateLimit();
@@ -305,7 +365,7 @@ export function withOpenMeteoProviderSlot<T>(
       if (remove()) rejectLimit(1000, false, "local-queue");
     }, OPEN_METEO_QUEUE_WAIT_MS);
     const task: OpenMeteoSlot = {
-      run, request, resolve: resolve as (value: unknown) => void, reject, rejectLimit,
+      run, request, reservation: options.reservation, resolve: resolve as (value: unknown) => void, reject, rejectLimit,
       detach: () => {
         clearTimeout(timeout);
         signal?.removeEventListener("abort", abort);
@@ -317,7 +377,7 @@ export function withOpenMeteoProviderSlot<T>(
   });
 }
 
-export async function requestOpenMeteo(url: string, init: RequestInit, attempt = 1) {
+export async function requestOpenMeteo(url: string, init: RequestInit, attempt = 1, reservation?: OpenMeteoReservation) {
   const request = meteoRequest(url);
   const enqueuedAt = Date.now();
   return withOpenMeteoProviderSlot(async () => {
@@ -339,7 +399,7 @@ export async function requestOpenMeteo(url: string, init: RequestInit, attempt =
     } finally {
       logOpenMeteoUsage("http-attempt", request, { attempt, status, queueMs: started - enqueuedAt, latencyMs: Date.now() - started });
     }
-  }, { signal: init.signal, request });
+  }, { signal: init.signal, request, reservation: attempt === 1 ? reservation : undefined });
 }
 
 export function noteOpenMeteoRateLimit(retryAfter: string | null, reason = ""): OpenMeteoRateLimitError {

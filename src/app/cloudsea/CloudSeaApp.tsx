@@ -259,6 +259,12 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     if (deadline > retryAtRef.current) {
       retryAtRef.current = deadline;
       cooldownLabel.current = weatherLimitLabel(response.headers) ?? "供应商冷却中";
+      if (response.headers.get("X-Weather-Limit-Source") === "local-budget") {
+        const next = new Date(deadline).toLocaleString("zh-CN", {
+          timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+        });
+        cooldownLabel.current = "整日额度不足，预计 " + next + "（北京时间）可重试";
+      }
       setRetryAt(deadline);
       setCooldownNotice(cooldownLabel.current);
     }
@@ -388,12 +394,42 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       setLoadProgress({ done: 0, total: activeDates.length });
       try {
         const results: SnapshotLoadResult[] = [];
+        const stagger = forceRefresh && activeDates.length > 1 && !manualPublicWeather;
+        if (stagger) {
+          const schedule = await fetch(`/api/cloudsea/snapshot?model=${model}&budget_days=${activeDates.length}`,
+            { cache: "no-store", signal: controller.signal });
+          const plan = await schedule.json();
+          const duration = plan.delays?.[activeDates.length - 1];
+          if (!schedule.ok || !Number.isFinite(duration) || duration > 180_000 || plan.delays[0] > 0) {
+            setDataNotice(Number.isFinite(duration)
+              ? "多日额度不足，预计最快 " + Math.ceil(duration / 60_000) + " 分钟后可完成。已保留现有结果。"
+              : "暂时无法确认多日额度，已保留现有结果。");
+            return;
+          }
+          setDataNotice("按日分批更新，预计至少 " + Math.ceil(duration / 60_000) + " 分钟。");
+        }
         let providerCooldown = false;
         // Do not fan out all three dates at once: each date already fans out
         // surface plus pressure batches, and the provider may throttle the
         // last date even though today/tomorrow succeeded.
         for (const date of activeDates) {
+          if (stagger && results.length) {
+            // Wait a full window from completion. The server rechecks every quota at dispatch.
+            await new Promise<void>(resolve => {
+              const finish = () => {
+                clearTimeout(timer);
+                controller.signal.removeEventListener("abort", finish);
+                resolve();
+              };
+              const timer = window.setTimeout(finish, 60_000);
+              controller.signal.addEventListener("abort", finish, { once: true });
+            });
+          }
           if (controller.signal.aborted) return;
+          if (stagger && baseDate !== localDateKey(new Date(), "Asia/Shanghai")) {
+            setDataNotice("日期已改变，已停止多日更新。");
+            return;
+          }
           let lastError: string | undefined = "云海快照不可用";
           let snapshot: CloudSeaSnapshot | null = null;
           let lastBatch: string | null = null;
@@ -551,7 +587,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         }
       }
     },
-    [activeDates, model, primaryKey, recordCooldown],
+    [activeDates, baseDate, manualPublicWeather, model, primaryKey, recordCooldown],
   );
 
   useEffect(() => {

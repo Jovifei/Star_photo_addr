@@ -21,10 +21,12 @@ import {
   OpenMeteoRateLimitError,
 } from "@/lib/forecast";
 import {
+  cloudSeaBudgetUrls,
   fetchPressureForecastBatch,
   type PressureForecastBatchResult,
   type PressureForecastLocation,
 } from "@/lib/pressure";
+import { projectOpenMeteoDays, withOpenMeteoBatch, type OpenMeteoReservation } from "@/lib/openMeteoQuota";
 import {
   PRESSURE_PROVIDER_QUALITY_SCHEMA,
   PRESSURE_PROVIDER_VALIDATOR_VERSION,
@@ -220,11 +222,7 @@ function settlingCoverageFallback(snapshot: CloudSeaSnapshot): boolean {
     Date.now() - Date.parse(fallback.attemptedAt) < DEGRADED_REUSE_MS));
 }
 
-async function fetchCloudSeaInputs(
-  date: string,
-  model: ForecastModel,
-  signal: AbortSignal,
-) {
+function cloudSeaBatches() {
   const locations: PressureForecastLocation[] = CLOUD_SEA_SITES.map(
     (site) => ({
       id: site.id,
@@ -236,6 +234,11 @@ async function fetchCloudSeaInputs(
   for (let index = 0; index < locations.length; index += PRESSURE_BATCH_SIZE) {
     batches.push(locations.slice(index, index + PRESSURE_BATCH_SIZE));
   }
+  return batches;
+}
+
+async function fetchCloudSeaInputs(date: string, model: ForecastModel, signal: AbortSignal) {
+  const batches = cloudSeaBatches();
 
   const data: PressureForecastBatchResult["data"] = {};
   const errors: PressureForecastBatchResult["errors"] = {};
@@ -247,7 +250,7 @@ async function fetchCloudSeaInputs(
     if (limit && (!requestLimit || limit.limitSource === "upstream-429")) requestLimit = limit;
   };
   let cursor = 0;
-  const worker = async () => {
+  const worker = async (reservation: OpenMeteoReservation) => {
     while (cursor < batches.length) {
       const index = cursor;
       cursor += 1;
@@ -260,6 +263,7 @@ async function fetchCloudSeaInputs(
           signal,
           model,
           true,
+          reservation,
         );
         Object.assign(surface, result.surface);
         Object.assign(data, result.data);
@@ -283,11 +287,10 @@ async function fetchCloudSeaInputs(
     }
   };
 
-  await Promise.all(
-    Array.from({ length: Math.min(PRESSURE_WORKERS, batches.length) }, () =>
-      worker(),
-    ),
-  );
+  const urls = batches.flatMap(batch => cloudSeaBudgetUrls(batch, date, model));
+  await withOpenMeteoBatch(urls, reservation => Promise.all(
+    Array.from({ length: Math.min(PRESSURE_WORKERS, batches.length) }, () => worker(reservation)),
+  ));
   if (Object.keys(surface).length === 0) {
     if (requestLimit && (requestLimit.limitSource === "upstream-429" || !firstError || firstError instanceof OpenMeteoRateLimitError)) throw requestLimit;
     const limit = currentOpenMeteoRateLimit();
@@ -351,6 +354,15 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  if (params.has("budget_days")) {
+    const days = Number(params.get("budget_days"));
+    const headers = { "Cache-Control": "no-store" };
+    if (days !== 2 && days !== 3) return snapshotJson({ error: "仅支持两日或三日预估" }, { status: 400, headers });
+    const urls = cloudSeaBatches().flatMap(batch => cloudSeaBudgetUrls(batch, getShanghaiDate(), model));
+    const schedule = projectOpenMeteoDays(urls, days);
+    return schedule ? snapshotJson(schedule, { headers })
+      : snapshotJson({ error: "暂时无法确认整批额度" }, { status: 503, headers });
+  }
   const key = `${date}|${model}`;
   const persisted = !usableStaleCache(key) ? await readCloudSeaSnapshot(date, model) : null;
   const restored = persisted ? { snapshot: persisted, at: Date.parse(persisted.generatedAt) } : null;
