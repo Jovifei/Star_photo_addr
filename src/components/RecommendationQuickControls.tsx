@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo } from "react";
 import { useStore } from "@/lib/store";
 import { forecastTimeWindow, formatHourWithDate, formatNightLabel, isInNight } from "@/lib/nighttime";
 import BortleFilterBar from "@/components/BortleFilterBar";
+import { OBSERVING_SITE_COUNT } from "@/lib/observingSitePresentation";
 
 function describeScoreTime(time: string, start: string): string {
   if (!time) return "等待预报时间";
@@ -24,6 +25,8 @@ export default function RecommendationQuickControls() {
     setCatalogForecastTime,
     setRecommendationThreshold,
     setRecommendedOnly,
+    setRecommendationBands,
+    setObservingBortleLimit,
   } = useStore();
   const scoreWindowStart = state.catalogForecastWindowStart ?? state.forecastWindowStart;
   const catalogSelectedNight = state.catalogSelectedNight ?? state.selectedNight;
@@ -86,7 +89,20 @@ export default function RecommendationQuickControls() {
         {selectedNightOutsideWindow && <small id={windowNoteId}>当前选择来自观测夜，拖动滑窗切回未来72小时</small>}
       </label>
       <div className="recommendation-quick-bortle">
-        <span className="recommendation-quick-label">暗空参考</span>
+        <div className="recommendation-quick-label">
+          暗空参考
+          {process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_NIGHT === "1" && state.cloudState.model === "gfs" && (
+            <button type="button" className="night-show-all"
+              aria-pressed={state.observingBortleLevels.length === 4 && !state.recommendedOnly && state.visibleRecommendationBands.length === 4}
+              onClick={() => {
+                setObservingBortleLimit(4);
+                setRecommendedOnly(false);
+                setRecommendationBands(["priority", "recommended", "watch", "not-recommended"]);
+              }}>
+              全部 {OBSERVING_SITE_COUNT} 点
+            </button>
+          )}
+        </div>
         <BortleFilterBar variant="command" />
       </div>
       <label className="recommendation-quick-slider">

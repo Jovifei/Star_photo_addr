@@ -191,7 +191,8 @@ export async function loadNightPreview(path, catalogue) {
         const points = lat.map((v, i) => coordinates.get(key(Number(v), Number(lon[i]))));
         if (points.some(point => !point)) return { error: "本次离线批次未采集此网格" };
         const metadata = { ...points[0].metadata, ...details, description: source };
-        return { metadata, locations: points.map(point => ({ ...point, metadata })) };
+        // The API identifies response slots. Two distinct catalogue entries can share coordinates.
+        return { metadata, locations: points.map((point, i) => ({ ...point, locationId: "loc-" + i, metadata })) };
       }
       const date = params.get("date");
       const snapshot = snapshots.get(date + "/" + (params.get("days") ?? "1"));
