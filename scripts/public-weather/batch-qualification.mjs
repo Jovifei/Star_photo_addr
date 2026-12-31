@@ -293,6 +293,7 @@ function inspectReceipt(receipt, { dates, catalogue, now, freshMs }) {
   const expectedHash = catalogueHash(catalogue);
   if (!receipt || typeof receipt !== "object") return { issues: ["receipt.json 缺失"], summary: null };
   if (receipt.source !== "open-meteo-s3" || receipt.model !== "gfs") issues.push("批次来源或模型标识不符");
+  if (receipt.surfaceTimeAxis !== "om-variable-time-v1") issues.push("地面变量时间轴未经逐文件核验，请重新采集");
   if (!sameDates(receipt.dates, dates)) issues.push("批次日期与目标日期不符");
   if (receipt.cloudSiteCount !== catalogue.length) issues.push("批次目录数量不符");
   if (receipt.catalogueSize !== catalogue.length) issues.push("批次目录规模与当前目录不符");

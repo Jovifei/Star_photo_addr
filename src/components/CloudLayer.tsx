@@ -11,6 +11,17 @@ import {
 } from "@/lib/cloudGrid";
 import { nightRangeKeys } from "@/lib/nighttime";
 import CloudCanvasOverlay from "@/components/CloudCanvasOverlay";
+import type { CloudGridSample } from "@/lib/types";
+
+async function readNightGrid(signal: AbortSignal): Promise<CloudGridSample[]> {
+  const response = await fetch("/api/observing/night-grid?model=gfs", { cache: "no-store", signal });
+  const grid = await response.json();
+  if (!response.ok || !grid.manualNight || !Array.isArray(grid.samples) || grid.samples.length !== 30 ||
+      !grid.samples.every((point: CloudGridSample) => Number.isFinite(point.latitude) && Number.isFinite(point.longitude))) {
+    throw new Error(grid.error ?? "免费批次缺少地图采样点");
+  }
+  return grid.samples;
+}
 
 function describeCloudError(error: unknown): string {
   if (error instanceof TypeError && /fetch/i.test(error.message)) {
@@ -66,7 +77,8 @@ export default function CloudLayer() {
       ]
         .map((value) => value.toFixed(4))
         .join("|");
-      const requestSignature = `${contextSignature}|${boundsSignature}`;
+      const fixedGrid = process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_NIGHT === "1" && cloudState.model === "gfs";
+      const requestSignature = fixedGrid ? contextSignature : `${contextSignature}|${boundsSignature}`;
 
       // Keep one request per exact context/bounds pair. Mobile layout settling
       // may emit moveend/zoomend immediately after a manual refresh; retrying
@@ -102,7 +114,7 @@ export default function CloudLayer() {
 
       try {
         const data = await fetchCloudGrid(
-          samples,
+          fixedGrid ? await readNightGrid(controller.signal) : samples,
           nights,
           forecastDaysForRange(
             selectedNight,

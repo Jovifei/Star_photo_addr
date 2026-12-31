@@ -37,11 +37,13 @@ export default function HomeDataSheet({ children, compactContent, candidatePane 
   });
   const matchingForecast = state.forecast?.metadata?.model === state.cloudState.model && state.forecast.locationId === state.selectedLocation?.id ? state.forecast : null;
   const rawHour = matchingForecast ? resolveWallHour(matchingForecast.hourly, state.cloudState.activeForecastTime ?? "", state.cloudState.activeForecastEpoch) : null;
-  const rawValue = (value: number | null | undefined, unit: string) => value != null && Number.isFinite(value) ? `${value}${unit}` : "—";
+  const rawValue = (value: number | null | undefined, unit: string) => value != null && Number.isFinite(value) ? String(Math.round(value * 10) / 10) + unit : "—";
+  const manualNight = matchingForecast?.metadata?.manualNight;
   const rawFacts = matchingForecast ? <section className="mobile-sheet-weather-facts" aria-label="当前时次原始天气">
-    <div className="small"><b>{matchingForecast.metadata?.model.toUpperCase()}</b> · {rawHour?.time ?? "所选时次暂无数据"} · {matchingForecast.metadata?.stale ? "旧预报，仅供参考" : "预报原值"}</div>
+    <div className="small"><b>{matchingForecast.metadata?.model.toUpperCase()}</b> · {rawHour?.time ?? "所选时次暂无数据"} · {matchingForecast.metadata?.stale ? "旧预报，仅供参考" : manualNight ? "手动批次" : "预报原值"}</div>
     <div className="small">云 {rawValue(rawHour?.cloudCover, "%")} · 雨 {rawValue(rawHour?.precipitation, "mm")} · 风 {rawValue(rawHour?.windSpeed, "m/s")}</div>
-    <div className="small muted">来源 Open-Meteo · 抓取 {forecastSourceFetchedAt(matchingForecast) ?? "未提供"}；评分暂缓不代表这些字段不存在。</div>
+    {manualNight ? <div className="small muted">Open-Meteo AWS · 起报 {matchingForecast.metadata?.providerRunAt} · 采集 {forecastSourceFetchedAt(matchingForecast)}<br />GEFS 三小时降水概率插值，露点、风和天气代码由模型字段推导。</div>
+      : <div className="small muted">来源 Open-Meteo · 抓取 {forecastSourceFetchedAt(matchingForecast) ?? "未提供"}；评分暂缓不代表这些字段不存在。</div>}
   </section> : null;
   const darkSky = state.mapWorkspace === "sites";
   const bortle = state.sample?.bortle;

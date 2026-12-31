@@ -164,6 +164,7 @@ function makeReceipt(dates, overrides = {}) {
   const receipt = {
     input: "batch.json", runAt: RUN_AT, fetchedAt: "2026-12-09T06:30:00Z", completedAt: "2026-12-09T06:32:00Z",
     source: "open-meteo-s3", model: "gfs", dates, cloudSiteCount: CATALOGUE.length,
+    surfaceTimeAxis: "om-variable-time-v1",
     catalogueSize: CATALOGUE.length, catalogueHash: catalogueHash(CATALOGUE), contract: CONTRACT,
     referenceByDomain: { ncep_gfs013: RUN_AT, ncep_gfs025: RUN_AT },
     surfaceEncoding: Object.fromEntries(SURFACE_READ_FIELDS.map((field) => [field, ["pfor_delta_2d_int16", 1, 0]])),
@@ -215,6 +216,16 @@ test("accepts a whole batch with complete ground, 17 levels, provenance and traf
     assert.deepEqual(result.summary.coverageByDate[DATES[0]].coverage, {
       surfaceCompleteSites: 3, pressureCompleteSites: 3, full17CompleteSites: 3, bothCompleteSites: 3,
     });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("requires per-variable OM timestamps even when the file ETags match", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "batch-gate-"));
+  try {
+    const dir = await writeBatch(root, batchId(1), { receiptOverrides: { surfaceTimeAxis: undefined } });
+    const result = await qualifyBatchDirectory({ batchDir: dir, dates: DATES, catalogue: CATALOGUE, now: NOW });
+    assert.equal(result.qualified, false);
+    assert.ok(result.issues.some((issue) => issue.includes("逐文件核验")));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

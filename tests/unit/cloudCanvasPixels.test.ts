@@ -67,6 +67,18 @@ it.each(["total", "high", "mid", "low"] as const)("keeps every %s cloud pixel wh
   expect(mock.weather).not.toHaveBeenCalled();
 });
 
+it("keeps a fixed manual grid north-up and leaves pixels outside the footprint clear", () => {
+  mock.total.mockReturnValue([0, 0, 100, 100]);
+  const fixed = { ...grid, forecasts: [{ metadata: { manualNight: true } }],
+    samples: [{ latitude: 8, longitude: 2 }, { latitude: 8, longitude: 6 },
+      { latitude: 0, longitude: 2 }, { latitude: 0, longitude: 6 }] } as CloudGridData;
+  render(createElement(CloudCanvasOverlay, { gridData: fixed, timeIndex: 0, displayMode: "total" }));
+  const pixels = context.putImageData.mock.calls[0][0].data;
+  expect(pixels[3]).toBe(0);
+  expect(pixels[7]).toBeGreaterThan(pixels[55]);
+  expect(pixels[15]).toBe(0);
+});
+
 it("does not paint or read weather when cloud samples are missing", () => {
   mock.total.mockReturnValue([null, null, null, null]);
   render(createElement(CloudCanvasOverlay, { gridData: grid, timeIndex: 0, displayMode: "total", showWind: true }));

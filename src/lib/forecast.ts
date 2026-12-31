@@ -301,13 +301,22 @@ export async function fetchSurfaceForecasts(
     buildForecastUrl(locations, requestedDays, model),
     signal,
   );
-  const responses = Array.isArray(data) ? data : [data];
+  return normalizeSurfaceForecasts(locations, Array.isArray(data) ? data : [data], model, new Date().toISOString(), null);
+}
+
+/** Both the live API and a verified local batch retain the original acquisition time. */
+export function normalizeSurfaceForecasts(
+  locations: Pick<Location, "id" | "latitude" | "longitude">[],
+  responses: RawForecastResponse[],
+  model: ForecastModel,
+  fetchedAt: string,
+  providerRunAt: string | null,
+): LocationForecast[] {
   if (responses.length !== locations.length) {
     throw new Error(
       `天气上游响应数量不匹配：请求 ${locations.length} 个地点，收到 ${responses.length} 个响应`,
     );
   }
-  const fetchedAt = new Date().toISOString();
   const metadata: ForecastMetadata = {
     providerValidationVersion: PROVIDER_VALIDATION_VERSION,
     source: "Open-Meteo",
@@ -315,7 +324,7 @@ export async function fetchSurfaceForecasts(
     model,
     fetchedAt,
     sourceFetchedAt: fetchedAt,
-    providerRunAt: null,
+    providerRunAt,
     stale: false,
     units: FORECAST_UNITS,
   };
@@ -337,7 +346,7 @@ export async function fetchSurfaceForecasts(
       modelElevation: single.elevation,
       elevationSource: "provider-dem",
       sourceFetchedAt: fetchedAt,
-      providerRunAt: null,
+      providerRunAt,
       timezone: single.timezone,
       utcOffsetSeconds: utcOffsetSeconds,
     };
@@ -359,7 +368,7 @@ export async function fetchSurfaceForecasts(
         single.longitude,
       ),
       elevationSource: "provider-dem",
-      providerRunAt: null,
+      providerRunAt,
       provenance,
       hourly: normalizeHourly(single),
     };

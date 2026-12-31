@@ -173,6 +173,7 @@ async function activate(state, batch, qualification, check) {
 }
 
 let manual = null;
+let nightPreview = null;
 let fullTrial = false;
 function serve(incoming, outgoing) {
   const backend = active;
@@ -203,6 +204,15 @@ function serve(incoming, outgoing) {
     }
   }
   if (!["GET", "HEAD"].includes(incoming.method)) return outgoing.writeHead(405).end();
+  const night = nightPreview?.(url);
+  if (night) {
+    outgoing.writeHead(night.error ? 404 : 200, {
+      "content-type": "application/json", "cache-control": "no-store",
+      "x-star-weather-mode": "manual-open-meteo-s3-night", "x-forecast-model": "gfs",
+      "x-data-stale": String(night.metadata?.stale ?? Boolean(night.error)),
+    });
+    return outgoing.end(incoming.method === "HEAD" ? undefined : JSON.stringify(night));
+  }
   // This backend is offline. Read the staged map grid through its existing
   // disk-cache path instead of attempting a provider refresh on every visit.
   if (url.pathname === "/api/forecast") {
@@ -276,6 +286,10 @@ try {
     fileURLToPath(new URL("adapter.mjs", import.meta.url)), "catalogue", "-",
   ], { encoding: "utf8", windowsHide: true }));
   fireglowCatalogue = fullManual ? expected.fireglow : undefined;
+  if (process.env.STARPHOTO_MANUAL_NIGHT_FILE) {
+    const { loadNightPreview } = await import("./night-preview.mjs");
+    nightPreview = await loadNightPreview(process.env.STARPHOTO_MANUAL_NIGHT_FILE, expected.fireglow);
+  }
   const previous = process.env.STARPHOTO_RESTORE_PREVIOUS === "1";
   if (previous && !refreshRoot) throw new Error("恢复上一批需要指定写入目录");
   let selected;

@@ -115,10 +115,25 @@ export default function CloudCanvasOverlay({
           ? [169, 155, 247]
           : [190, 213, 222];
     const pixels = ctx.createImageData(canvas.width, canvas.height);
+    // A preloaded grid stays at its real coordinates as the camera moves. Rows run south to north.
+    const fixedGrid = data.forecasts?.[0]?.metadata?.manualNight;
+    function gridRow(py: number) {
+      const y = py + 0.5;
+      if (!fixedGrid) return (y - minY) / spanY * (rows - 1);
+      // Mercator rows are not equally spaced in pixels.
+      for (let i = 1; i < rows; i++) {
+        const south = samplePoints[(i - 1) * cols].y;
+        const north = samplePoints[i * cols].y;
+        if (y >= north && y <= south && south > north) return i - 1 + (south - y) / (south - north);
+      }
+      return -1;
+    }
     for (let py = 0; py < canvas.height; py += 1) {
-      const v = ((py + 0.5 - minY) / spanY) * (rows - 1);
+      const v = gridRow(py);
+      if (fixedGrid && (v < 0 || v > rows - 1)) continue;
       for (let px = 0; px < canvas.width; px += 1) {
         const u = ((px + 0.5 - minX) / spanX) * (cols - 1);
+        if (fixedGrid && (u < 0 || u > cols - 1)) continue;
         const value = bilinearInterpolate(u, v, values, rows, cols);
         if (value == null || value < 5) continue;
         const normalized = Math.max(0, Math.min(100, value)) / 100;
@@ -135,9 +150,11 @@ export default function CloudCanvasOverlay({
     const weather = rainEnabled || windEnabled ? getWeatherValuesAtTime(data, time, activeEpoch) : null;
     if (rainEnabled && weather) {
       for (let py = 0; py < canvas.height; py += 2) {
-        const v = ((py + 0.5 - minY) / spanY) * (rows - 1);
+        const v = gridRow(py);
+        if (fixedGrid && (v < 0 || v > rows - 1)) continue;
         for (let px = 0; px < canvas.width; px += 2) {
           const u = ((px + 0.5 - minX) / spanX) * (cols - 1);
+          if (fixedGrid && (u < 0 || u > cols - 1)) continue;
           const rain = bilinearInterpolate(u, v, weather.precipitation, rows, cols);
           if (rain == null || rain < 0.1) continue;
           const intensity = Math.max(0, Math.min(1, rain / 5));

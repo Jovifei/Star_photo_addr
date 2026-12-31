@@ -18,6 +18,7 @@ BUCKET = "https://openmeteo.s3.amazonaws.com"
 SURFACE = "ncep_gfs013"
 PRESSURE = "ncep_gfs025"
 SHANGHAI = timezone(timedelta(hours=8))
+SURFACE_TIME_AXIS = "om-variable-time-v1"
 LEVELS = (1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 725, 700, 650, 600, 550, 500)
 PRESSURE_FIELDS = tuple(
     f"{field}_{level}hPa"
@@ -392,11 +393,34 @@ def read_pressure(valid, reference, order, points, budget):
     return valid, data, encoding
 
 
-def read_surface(field, prefix, points, select, budget):
+def field_time_slice(axis, times):
+    # Backward averages and sums can start one step later than meta.json.
+    wanted = [int(t.timestamp()) for t in times]
+    if not wanted or any(b <= a for a, b in zip(axis, axis[1:])):
+        raise ValueError("Invalid OM time axis")
+    start = axis.index(wanted[0])
+    stop = start + len(wanted)
+    if axis[start:stop] != wanted:
+        raise ValueError("Requested hours do not match the OM field time axis")
+    return slice(start, stop)
+
+
+def read_surface(field, prefix, points, times, budget, reference, unit=None):
     url = prefix + field + ".om"
     with OpenDataReader(budget) as backend, OmFileReader.from_fsspec(backend, url) as root:
         if len(root.shape) != 3:
             raise ValueError(f"Open Data surface array {field} has no time axis")
+        with root.get_child_by_name("forecast_reference_time") as run:
+            if run.read_scalar() != int(reference.timestamp()):
+                raise ValueError(f"Wrong run for {field}")
+        with root.get_child_by_name("time") as clock:
+            if clock.shape != (root.shape[2],):
+                raise ValueError(f"Wrong time dimension for {field}")
+            select = field_time_slice(clock[:].tolist(), times)
+        if unit is not None:
+            with root.get_child_by_name("unit") as units:
+                if units.read_scalar() != unit:
+                    raise ValueError(f"Unexpected unit for {field}")
         values = read_points(root, points, select)
         return field, values, [root.compression_name, root.scale_factor, root.add_offset]
 
@@ -421,7 +445,8 @@ def grid_record(point, terrain, fields, domain):
 
 def same_source(reader, previous, reference, days, surface_path, pressure_times):
     """Only use provider URLs we construct. Never fetch a URL from a receipt."""
-    if (previous.get("dates") != [day.isoformat() for day in days] or
+    if (previous.get("surfaceTimeAxis") != SURFACE_TIME_AXIS or
+            previous.get("dates") != [day.isoformat() for day in days] or
             previous.get("runAt") != utc_text(reference)):
         return False
     for domain in (SURFACE, PRESSURE):
@@ -501,7 +526,7 @@ def main():
         # existing regional path and expand only the four shared variables.
         surface_jobs = {pool.submit(read_surface, name, surface_path,
                                     cloud_points if args.all_fireglow and name not in SHARED_FIELDS else surface_points,
-                                    slice(start, stop), budget): name
+                                    times, budget, reference): name
                         for name in SURFACE_FIELDS}
         terrain_p = pool.submit(read_terrain, PRESSURE, pressure_points, budget)
         terrain_s = pool.submit(read_terrain, SURFACE, surface_points, budget)
@@ -547,7 +572,7 @@ def main():
         "times": [int(value.timestamp()) for value in times], "tile": selected,
         "cloudSeaScope": scope, "pressureEncoding": pressure_encoding,
         "fireglowScope": "catalogue" if args.all_fireglow else "regional",
-        "surfaceEncoding": surface_encoding,
+        "surfaceEncoding": surface_encoding, "surfaceTimeAxis": SURFACE_TIME_AXIS,
         "referenceByDomain": {SURFACE: utc_text(references[SURFACE]), PRESSURE: utc_text(references[PRESSURE])},
         "sourceObjects": budget.object_report(),
         "backoffs": budget.backoff_report(),

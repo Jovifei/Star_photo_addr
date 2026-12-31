@@ -31,7 +31,9 @@ export default function HomeContextStrip() {
   const updatedAt =
     state.forecast?.metadata?.fetchedAt ??
     state.forecast?.fetchedAt ??
-    state.forecastAvailability.lastSuccessAt;
+    state.forecastAvailability.lastSuccessAt ??
+    (!state.selectedLocation && state.cloudGrid?.model === state.cloudState.model && state.cloudGrid.forecasts[0]?.metadata?.manualNight
+      ? state.cloudGrid.sourceFetchedAt : undefined);
 
   return (
     <div
