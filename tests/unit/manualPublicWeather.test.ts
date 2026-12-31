@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFireglowPair, requestManualWeather, watchManualDay } from "@/lib/manualPublicWeather";
+import { manualFireAge, readFireglowPair, requestManualWeather, watchManualDay } from "@/lib/manualPublicWeather";
+import type { FireGlowSnapshot } from "@/lib/fireglow";
 import { OBSERVING_SITES } from "@/lib/observingSitePresentation";
+import { CLOUD_SEA_OUTLOOK_DAYS, isManualCloudHistory } from "@/app/cloudsea/CloudSeaOutlook";
+import { CLOUD_SEA_SITES } from "@/lib/cloudseaSites";
+import type { CloudSeaSnapshot } from "@/lib/cloudsea";
 
 const dates = ["2026-12-28", "2026-12-29"];
 const signal = new AbortController().signal;
@@ -15,7 +19,39 @@ const response = (date: string, batch: string, scope = "catalogue", body = full(
 );
 
 describe("manual weather preview", () => {
+  it("only compares two retained cloud days from the same local run and acquisition", () => {
+    const fetched = "2026-12-27T06:00:00Z";
+    const now = Date.parse(fetched);
+    const make = (date: string) => ({
+      date, model: "gfs", stale: true,
+      sites: Object.fromEntries(CLOUD_SEA_SITES.map(({ id }) => [id, {}])),
+      provenance: { version: 1, sourcesBySite: Object.fromEntries(CLOUD_SEA_SITES.map(({ id }) => [id,
+        ["surface", "pressure"].map(dataset => ({ dataset, model: "gfs", provider: "Open-Meteo",
+          transport: "Open-Meteo AWS Open Data", providerRunAt: "2026-12-27T00:00Z", sourceFetchedAt: fetched })),
+      ])) },
+    }) as unknown as CloudSeaSnapshot;
+    const days = CLOUD_SEA_OUTLOOK_DAYS.map((day, i) => ({ ...day, date: dates[i], snapshot: make(dates[i]) }));
+    expect(isManualCloudHistory(days, now + 1800000)).toBe(false);
+    expect(isManualCloudHistory(days, now + 1800001)).toBe(true);
+    expect(isManualCloudHistory(days, now + 21600001)).toBe(false);
+    const source = days[1].snapshot.provenance!.sourcesBySite[CLOUD_SEA_SITES[0].id][1];
+    source.providerRunAt = "2026-12-26T18:00Z";
+    expect(isManualCloudHistory(days, now + 1800001)).toBe(false);
+  });
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+  it("separates same-run manual reference from fresh results and drops both beyond retention", () => {
+    const now = Date.parse("2026-12-27T06:00Z");
+    const make = (date: string) => ({ date, model: "gfs", sites: { a: {} },
+      sourceQuality: { staleScope: "site", bySite: { a: { status: "available" } } },
+      provenance: { sourcesBySite: { a: [{ providerRunAt: "2026-12-27T00:00Z", sourceFetchedAt: new Date(now).toISOString(),
+        dataset: "surface", model: "gfs", provider: "Open-Meteo" }] } } }) as unknown as FireGlowSnapshot;
+    const pair = { first: make(dates[0]), second: make(dates[1]) };
+    expect(manualFireAge(pair, now + 1800000)).toBe("fresh");
+    expect(manualFireAge(pair, now + 1800001)).toBe("reference");
+    expect(manualFireAge(pair, now + 21600001)).toBe("unavailable");
+    pair.second.provenance!.sourcesBySite.a[0].providerRunAt = "2026-12-26T18:00Z";
+    expect(manualFireAge(pair, now + 1800001)).toBe("unavailable");
+  });
   it("uses one same-origin manual request followed by status reads and checks Shanghai dates", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-27T15:50Z"));

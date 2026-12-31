@@ -18,6 +18,13 @@ def reply(body, status=206, etag='"original"'):
 
 
 class RangeIntegrity(unittest.TestCase):
+    def test_rejects_mid_batch_replacement(self):
+        self.budget.note_object("file", 10, '"v1"')
+        for size, version in [(11, '"v1"'), (10, '"v2"')]:
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                self.budget.note_object("file", size, version)
+        self.assertEqual(self.budget.object_report()[0]["etag"], '"v1"')
+
     def setUp(self):
         self.budget = TrafficBudget()
         self.reader = OpenDataReader(self.budget)

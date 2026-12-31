@@ -26,13 +26,14 @@ export type GalleryProps = {
   initialId?: string | null;
   initialDay: 0 | 1;
   source: string;
+  historical?: boolean;
   navigation: ReactNode;
   onMap: (id: string, offset: 1 | 2) => void;
   close?: () => void;
 };
 
 export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay, initialId,
-  source, navigation, onMap, close }: GalleryProps) {
+  source, historical = false, navigation, onMap, close }: GalleryProps) {
   const [index, setIndex] = useState(initialDay);
   const [pinned, select] = useState(initialId);
   const [query, search] = useState("");
@@ -60,7 +61,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
   }
   function pick(id: string) {
     select(id);
-    if (focus.current && focus.current.getBoundingClientRect().top < 0) {
+    if (focus.current && getComputedStyle(focus.current).position === "static") {
       focus.current.scrollIntoView({ block: "start", behavior:
         window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     }
@@ -83,7 +84,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
       <div className="fg-grid">
         <div className="fg-left" ref={focus}>
           <div className="fg-photo">
-            <div className="fg-stamp">{source}</div>
+            <div className="fg-stamp">{source}{historical && " · 历史参考"}</div>
             <span className="fg-credit">示意图</span>
             <div aria-live="polite" aria-atomic="true">
               <div className="fg-subject" key={active.date + phase + selected?.id}>
@@ -104,7 +105,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
             </div>
           </div>
           <div className="fg-stats">
-            <span>当日有效 <b>{active.values.size}</b> / {sites.length}</span>
+            <span>{historical ? "历史评分" : "当日有效"} <b>{active.values.size}</b> / {sites.length}</span>
             <span>两日可比 <b>{commonCount}</b></span>
             {active.layers != null && <span>完整 17 层 <b>{active.layers}</b> / {sites.length}</span>}
           </div>
@@ -116,7 +117,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
               {days.map((day,i) => <p key={day.date} className="fg-time">
                 {labels[i]} · {collection(day)} · {day.status}
               </p>)}
-              <p>北京时间，取各日最早采集时间。两日可比只统计两天均有有效分的地点。</p>
+              <p>北京时间，取各日最早采集时间。{historical ? "同批预报已超过 30 分钟，仅供回看。" : "两日可比只统计两天均有有效分的地点。"}</p>
               {value?.clouds?.some(Number.isFinite) && <div className="fg-clouds" aria-label="分层云量">
               {value.clouds.map((cover,i) => <div key={i}><span>{["高云","中云","低云"][i]}</span>
                 <meter min="0" max="100" value={cover ?? 0} aria-hidden="true"/>
@@ -136,7 +137,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
           {empty ? <div className="fg-summary">{days.map((day,i) => <div key={day.date}>
             <b>{labels[i]} {shortDate(day.date)}</b><span>{day.status} · {collection(day)}</span>
           </div>)}</div> : <><div className="fg-cols fg-labels">
-            <span>{query ? filtered.length + " 个结果" : period + " · 按分数排序"}</span>
+            <span>{query ? filtered.length + " 个结果" : period + (historical ? " · 历史参考" : " · 按分数排序")}</span>
             {days.map((d, i) => <button type="button" key={d.date} aria-pressed={index === i}
               onClick={() => {setIndex(i === 0 ? 0 : 1);focus.current?.scrollIntoView({block:"nearest"});}}>
               {labels[i]}{index === i && <ArrowUpDown/>}</button>)}
@@ -146,7 +147,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
             {ranked.map(site => <button className="fg-cols fg-row" type="button" key={site.id}
               aria-pressed={site.id === selected?.id} onClick={() => pick(site.id)}>
               <span className="fg-site">{site.name}
-                {site.province && <small>{site.province}{strongest >= 0 && strongest === score(site.id) && " · 最高"}</small>}
+                {site.province && <small>{site.province}{!historical && strongest >= 0 && strongest === score(site.id) && " · 最高"}</small>}
               </span>
               {days.map((day, i) => {
                 const entry = day.values.get(site.id);

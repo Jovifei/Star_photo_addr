@@ -11,7 +11,7 @@ import { CLOUD_SEA_SITES } from "@/lib/cloudseaSites";
 import { dataAgeMs } from "@/lib/forecastIntegrity";
 import { formatCompactCalendarDate } from "@/lib/nighttime";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
-import { snapshotSourceAgeMs } from "@/lib/snapshotProvenance";
+import { CLOUD_SEA_SNAPSHOT_FRESH_MS, CLOUD_SEA_SNAPSHOT_RETENTION_MS, snapshotSourceAgeMs } from "@/lib/snapshotProvenance";
 import { useComparisonCandidateIds } from "@/hooks/useComparisonCandidateIds";
 
 export type OutlookOffset = 1 | 2;
@@ -89,11 +89,11 @@ function summarizeDay(
 
 type SummarizedDay = OutlookDay & { summary: ReturnType<typeof summarizeDay> | null };
 
-function comparisonMessage(day: SummarizedDay, siteId: string, phase: "morning" | "evening", threshold: number) {
+function comparisonMessage(day: SummarizedDay, siteId: string, phase: "morning" | "evening", threshold: number, historical = false) {
   if (day.snapshot === undefined) return "读取中";
   if (day.snapshot === null) return "暂无该日快照";
   if (!day.summary) return "日期或模型不符";
-  if (day.summary.reference) return day.summary.status === "旧数据" ? "旧数据，仅供参考" : "来源待核";
+  if (day.summary.reference && !historical) return day.summary.status === "旧数据" ? "旧数据，仅供参考" : "来源待核";
   if (day.summary.scored.some(({ site }) => site.id === siteId)) return "低于 " + threshold + " 分门槛";
   const score = day.snapshot.sites[siteId]?.[phase]?.score;
   return Number.isFinite(score) ? "该山峰来源待核" : "该时段无有效评分";
@@ -107,22 +107,43 @@ function WindowMetrics({ window }: { window: CloudSeaWindowScore }) {
   </small>;
 }
 
-export function cloudGalleryDay(day: OutlookDay, phase: "morning" | "evening", model: string, threshold: number): GalleryDay {
+// Only the local proxy qualifies an entire GFS run before publishing it.
+// A fallback from the hosted cache must never enter this comparison.
+export function isManualCloudHistory(days: OutlookDay[], now = Date.now()) {
+  const first = days[0]?.snapshot?.provenance?.sourcesBySite?.[CLOUD_SEA_SITES[0].id]?.[0];
+  const age = dataAgeMs(first?.sourceFetchedAt, now);
+  if (!first || days.length !== 2 || days[0].date === days[1].date ||
+      !Number.isFinite(dataAgeMs(first.providerRunAt, now)) ||
+      age <= CLOUD_SEA_SNAPSHOT_FRESH_MS || age > CLOUD_SEA_SNAPSHOT_RETENTION_MS) return false;
+  return days.every(({ date, snapshot }) => {
+    if (!snapshot?.stale || snapshot.date !== date || snapshot.model !== "gfs" || snapshot.refreshError ||
+        snapshot.scoresExpired || snapshot.coverageFallback || snapshot.provenance?.version !== 1) return false;
+    const groups = snapshot.provenance.sourcesBySite;
+    return CLOUD_SEA_SITES.every(({ id }) => {
+      const pair = groups[id];
+      return snapshot.sites[id] && pair?.length === 2 && pair.some(s => s.dataset === "surface") && pair.some(s => s.dataset === "pressure") &&
+        pair.every(source => source.provider === "Open-Meteo" && source.transport === "Open-Meteo AWS Open Data" &&
+          source.model === "gfs" && source.sourceFetchedAt === first.sourceFetchedAt && source.providerRunAt === first.providerRunAt);
+    });
+  });
+}
+
+export function cloudGalleryDay(day: OutlookDay, phase: "morning" | "evening", model: string, threshold: number, historical = false): GalleryDay {
   const summary = day.snapshot?.date === day.date && day.snapshot.model === model
     ? summarizeDay(day.snapshot, phase, threshold) : null;
-  const eligible = summary && !summary.reference ? summary.eligible : [];
-  const reason = (id: string) => comparisonMessage({ ...day, summary }, id, phase, threshold);
+  const eligible = summary && (!summary.reference || historical) ? summary.eligible : [];
+  const reason = (id: string) => comparisonMessage({ ...day, summary }, id, phase, threshold, historical);
   return {
     date: day.date, reason,
     collectedAt: summary?.reference ? null : summary?.collectedAt,
     retainedAt: summary?.reference ? summary.collectedAt : null,
-    status: summary && !summary.reference
+    status: historical ? "历史评分，仅供参考" : summary && !summary.reference
       ? [summary.status, threshold ? "门槛 " + threshold + " 分" : ""].filter(Boolean).join(" · ")
       : reason(""),
     values: new Map(eligible.map(({ site, window }) => [site.id,
       { score: window.score!, time: window.peakTime, facts: window.summary,
         clouds: [window.highCloud, window.midCloud, window.lowCloud] }])),
-    layers: summary && !summary.reference ? day.snapshot?.pressureFull17?.completeSites : undefined,
+    layers: summary && (!summary.reference || historical) ? day.snapshot?.pressureFull17?.completeSites : undefined,
   };
 }
 
@@ -178,7 +199,7 @@ export default function CloudSeaOutlook({
                 <span>{summary?.status ?? (snapshot === undefined ? "读取中" : snapshot === null ? "暂无快照" : "日期或模型不符")}　›</span>
               </button>
               {summary ? <>
-                <p className="cloudsea-outlook-meta">有效评分 {summary.scoreCount ?? "—"}/{summary.total}
+                <p className="cloudsea-outlook-meta">{summary.reference ? "留存评分" : "有效评分"} {summary.scoreCount ?? "—"}/{summary.total}
                   {summary.reference ? " · 仅供参考" : ""}
                 </p>
                 <p className="cloudsea-outlook-meta">

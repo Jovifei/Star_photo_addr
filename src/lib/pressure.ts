@@ -1,4 +1,4 @@
-import { OpenMeteoRateLimitError, currentOpenMeteoRateLimit, requestOpenMeteo } from "./openMeteoQuota";
+import { OpenMeteoRateLimitError, currentOpenMeteoRateLimit, requestOpenMeteo, type OpenMeteoReservation } from "./openMeteoQuota";
 import { hasUsablePressureProfile } from "./pressureIntegrity";
 export {
   pressureProfileAt,
@@ -223,6 +223,7 @@ function pressureRequestSignal(parent?: AbortSignal): {
 async function requestPressureJson(
   url: string,
   signal?: AbortSignal,
+  reservation?: OpenMeteoReservation,
 ): Promise<unknown> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -232,7 +233,7 @@ async function requestPressureJson(
         signal: request.signal,
         cache: "no-store",
         headers: { Accept: "application/json" },
-      }, attempt + 1);
+      }, attempt + 1, reservation);
       if (response.ok) return response.data;
       lastError = providerError(response.status, response.data);
       if (response.status < 500) break;
@@ -473,6 +474,11 @@ function missingCloudSeaSurface(surface: RawSiteHourly | undefined): boolean {
   );
 }
 
+export function cloudSeaBudgetUrls(locations: PressureForecastLocation[], date: string, model: ForecastModel) {
+  const url = buildPressureForecastBatchUrl(locations, date, model, true);
+  return model === "gfs" ? [url, buildGfsSurfaceBatchUrl(url, locations).toString()] : [url];
+}
+
 function buildGfsSurfaceBatchUrl(pressureUrl: string, pending: PressureForecastLocation[]): URL {
   const surfaceUrl = new URL(pressureUrl);
   surfaceUrl.searchParams.set("latitude", pending.map(location => location.latitude).join(","));
@@ -494,9 +500,10 @@ export async function fetchPressureForecastBatch(
   signal?: AbortSignal,
   model: ForecastModel = "best_match",
   cloudSea = false,
+  reservation?: OpenMeteoReservation,
 ): Promise<PressureForecastBatchResult> {
   const url = buildPressureForecastBatchUrl(locations, date, model, cloudSea);
-  const list = pressureBatchRows(await requestPressureJson(url, signal), locations.length);
+  const list = pressureBatchRows(await requestPressureJson(url, signal, reservation), locations.length);
   const providerModel = new URL(url).searchParams.get("models") ?? "best_match";
 
   const data: Record<string, PressureForecastResponse> = {};
@@ -530,7 +537,7 @@ export async function fetchPressureForecastBatch(
     if (pending.length) {
       const surfaceUrl = buildGfsSurfaceBatchUrl(url, pending);
       try {
-        const rawSurface = await requestPressureJson(surfaceUrl.toString(), signal);
+        const rawSurface = await requestPressureJson(surfaceUrl.toString(), signal, reservation);
         const entries = pressureBatchRows(rawSurface, pending.length);
         pending.forEach((location, index) => {
           try { surface[location.id] = cloudSeaSurface(entries[index], date, "ncep_gfs013"); delete surfaceErrors[location.id]; }

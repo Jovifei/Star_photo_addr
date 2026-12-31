@@ -6,6 +6,7 @@ import { isIPv4 } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createManualPublicRefresh } from "./manual-om-refresh.mjs";
+import { localOwner, manualJournal } from "./manual-owner.mjs";
 import {
   PUBLIC_BATCH_RETENTION,
   qualifyBatchDirectory,
@@ -34,6 +35,8 @@ if (!runtimePath || !statePath || !guardPath || !/^[a-f0-9]{40}$/.test(candidate
 const serverPath = resolve(runtimePath, "server.js");
 const publicOrigin = "http://" + host + ":" + externalPort;
 const refreshRoot = refreshPath ? resolve(refreshPath) : null;
+const ownerFile = process.env.STARPHOTO_MANUAL_OWNER_FILE;
+const owner = refreshRoot && fullManual && ownerFile ? localOwner(ownerFile, externalPort) : null;
 const pointer = refreshRoot && resolve(refreshRoot, "active.json");
 const snapshots = new Set(["/api/cloudsea/snapshot", "/api/fireglow/snapshot"]);
 const backends = new Set();
@@ -119,7 +122,7 @@ async function verifyBackendBatch(backend, dates, qualification) {
   }
 }
 
-async function activate(state, batch, qualification) {
+async function activate(state, batch, qualification, check) {
   if (!qualification?.qualified || qualification.batchId !== batch ||
       !Array.isArray(qualification.dates) || qualification.dates.length !== 2) {
     throw new Error(qualificationMessage(qualification));
@@ -148,17 +151,21 @@ async function activate(state, batch, qualification) {
         coverageByDate: qualification.summary?.coverageByDate,
       },
     };
+    check();
     await writeActivePointer(refreshRoot, pointerBody);
     const readBack = await readActivePointer(refreshRoot);
     if (!readBack || readBack.batch !== batch || !sameDates(readBack.dates, qualification.dates)) {
       throw new Error("活动指针读回批号或日期不一致");
     }
+    check();
   } catch (error) {
     await restoreActivePointer(refreshRoot, previousPointerText).catch(() => undefined);
     next.child.kill();
     throw error;
   }
   next.dates = qualification.dates;
+  next.state = state;
+  next.fetchedAt = Date.parse(qualification.receipt.fetchedAt);
   const previous = active;
   active = next;
   previous.retired = true;
@@ -167,7 +174,7 @@ async function activate(state, batch, qualification) {
 
 let manual = null;
 let fullTrial = false;
-const proxy = createServer((incoming, outgoing) => {
+function serve(incoming, outgoing) {
   const backend = active;
   let url;
   try {
@@ -177,14 +184,29 @@ const proxy = createServer((incoming, outgoing) => {
     return;
   }
   if (url.origin !== backend.origin) return outgoing.writeHead(400).end();
-  if (manual && url.pathname === "/api/manual-public-weather/refresh") {
-    manual.handle(incoming, outgoing, url);
-    return;
+  if (url.pathname.startsWith("/api/manual-public-weather/")) {
+    const send = (status, body) => {
+      outgoing.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+      outgoing.end(JSON.stringify(body));
+    };
+    if (owner && url.pathname.endsWith("/session")) return owner.login(incoming, outgoing);
+    if (url.pathname.endsWith("/access") && incoming.method === "GET") {
+      return send(200, { owner: Boolean(owner?.authorized(incoming)), fetchedAt: backend.fetchedAt });
+    }
+    if (!manual || !owner?.authorized(incoming)) return send(401, { error: "手机端只读。请在电脑上打开逐星本机更新页。" });
+    if (url.pathname !== "/api/manual-public-weather/refresh") return send(404, {});
+    if (incoming.headers["transfer-encoding"] || incoming.headers["content-encoding"] ||
+        Number(incoming.headers["content-length"] ?? 0) !== 0) return send(413, { error: "更新请求不能携带数据" });
+    try { return manual.handle(incoming, outgoing, url); }
+    catch (error) {
+      return send(error.limited ? 429 : 503, { error: error.limited ? error.message : "任务记录不可用，已暂停更新。" });
+    }
   }
   if (!["GET", "HEAD"].includes(incoming.method)) return outgoing.writeHead(405).end();
   const snapshot = snapshots.has(url.pathname);
   if (snapshot) {
-    if (!sameDates(backend.dates, targetDates()) || !backend.dates.includes(url.searchParams.get("date"))) {
+    if (Date.now() - backend.fetchedAt > PUBLIC_BATCH_RETENTION.maxAgeMs ||
+        !sameDates(backend.dates, targetDates()) || !backend.dates.includes(url.searchParams.get("date"))) {
       outgoing.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" });
       outgoing.end(JSON.stringify({ error: "该日期无合格批次，请更新数据" }));
       return;
@@ -197,7 +219,8 @@ const proxy = createServer((incoming, outgoing) => {
   backend.readers++;
   const upstream = request(url, {
     method: incoming.method,
-    headers: { ...incoming.headers, host: url.host },
+    headers: { ...Object.fromEntries(Object.entries(incoming.headers)
+      .filter(([name]) => !["cookie", "authorization", "x-forwarded-host"].includes(name))), host: url.host },
   }, (response) => {
     const headers = { ...response.headers, "x-star-weather-mode": "manual-open-meteo-s3" };
     if (snapshot) {
@@ -219,17 +242,21 @@ const proxy = createServer((incoming, outgoing) => {
     drain(backend);
   });
   upstream.end();
-});
+}
+const proxy = createServer(serve);
+const local = owner && host !== "127.0.0.1" ? createServer(serve) : null;
 
 function shutdown() {
   closing = true;
   manual?.close();
   proxy.close();
+  local?.close();
   for (const backend of backends) backend.child.kill();
 }
 
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
+local?.on("error", (error) => { shutdown(); console.error(error.message); process.exitCode = 1; });
 proxy.on("error", (error) => {
   shutdown();
   console.error(error);
@@ -279,11 +306,16 @@ try {
   await verifyBackendBatch(active, dates, qualification);
   if (!sameDates(dates, targetDates())) throw new Error("启动时已跨上海午夜");
   active.dates = dates;
+  active.state = seed;
+  active.fetchedAt = Date.parse(qualification.receipt.fetchedAt);
   if (previous) await writeActivePointer(refreshRoot, selected.pointer);
-  manual = refreshRoot ? createManualPublicRefresh(refreshRoot, publicOrigin, activate, {
+  manual = owner ? createManualPublicRefresh(refreshRoot, owner.origin, activate, {
+    journal: manualJournal(refreshRoot),
+    previousReceipt: () => resolve(active.state, "receipt.json"),
     fullCatalogue: fullManual ? expected : undefined,
     readers: () => [...backends].filter(backend => backend.readers > 0).map(backend => backend.batch),
   }) : null;
+  local?.listen(Number(externalPort), "127.0.0.1");
   proxy.listen(Number(externalPort), host, () => console.log("Manual Open-Meteo AWS preview " + publicOrigin + " " + candidate));
 } catch (error) {
   shutdown();

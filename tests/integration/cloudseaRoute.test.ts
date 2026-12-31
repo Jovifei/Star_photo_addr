@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rmdir, unlink } from "node:fs/promises";
+import { mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
@@ -138,6 +138,50 @@ afterEach(() => {
 });
 
 describe("GET /api/cloudsea/snapshot", () => {
+  it("does not dispatch estimates or a refresh planned on a prior Shanghai day", async () => {
+    const provider = vi.fn();
+    vi.stubGlobal("fetch", provider);
+    const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+    const get = (query: string) => GET(new NextRequest("http://localhost/api/cloudsea/snapshot?model=gfs&" + query));
+    expect(await (await get("budget_days=2")).json()).toEqual({ units: 918, delays: [0, 60000] });
+    expect((await get("budget_days=100")).status).toBe(400);
+    expect((await get("batch_day=2020-01-01&refresh=1")).status).toBe(409);
+    expect(provider).not.toHaveBeenCalled();
+  });
+  it.each([183, 3243, 4589, 4590])("checks the whole GFS day against %i remaining tenths before dispatch", async left => {
+    const directory = await mkdtemp(path.join(tmpdir(), "whole-cloud-"));
+    const ledger = path.join(directory, "weather-quota-ledger-v1.json");
+    const now = Date.parse("2026-12-29T04:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    vi.stubEnv("OBSERVING_SNAPSHOT_DIR", directory);
+    vi.stubEnv("FINDER_ENABLE_DISK_CACHE", "1");
+    const used = 70000 - left;
+    await writeFile(ledger, JSON.stringify({ version: 1, updatedAt: now, month: "2026-12", monthWeight: used,
+      dispatched: [{ at: now - 7200000, weight: used }] }));
+    const provider = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const surface = url.searchParams.get("models") === "ncep_gfs013";
+      return Response.json(Array.from({ length: coordinateCount(url) }, () =>
+        surface ? combinedEntry("2026-12-30") : pressureEntry("2026-12-30")));
+    });
+    vi.stubGlobal("fetch", provider);
+    try {
+      const { GET } = await import("@/app/api/cloudsea/snapshot/route");
+      const response = await GET(new NextRequest("http://localhost/api/cloudsea/snapshot?date=2026-12-30&model=gfs&refresh=1"));
+      expect(provider).toHaveBeenCalledTimes(left < 4590 ? 0 : 6);
+      expect(response.status).toBe(left < 4590 ? 429 : 200);
+      if (left < 4590) {
+        expect(response.headers.get("Retry-After")).toBe("79200");
+        expect(response.headers.get("X-Weather-Limit-Source")).toBe("local-budget");
+      }
+      expect(JSON.parse(await readFile(ledger, "utf8")).monthWeight).toBe(left < 4590 ? used : 70000);
+    } finally {
+      vi.unstubAllEnvs();
+      await unlink(ledger);
+      await rmdir(directory);
+    }
+  });
 
   it("coalesces 20 page, manual and prewarm requests with two provider bodies in flight", async () => {
     const date = "2026-09-19";
