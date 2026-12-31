@@ -159,6 +159,23 @@ test("两日图览保留仅单日有分的火烧云点，支持按名搜索与�
   await expect(page.getByRole("button",{name:"两日图览"})).toBeFocused();
 });
 
+test("窄屏从长列表选点后立即切换日期，导航、时段和选中地点仍可见", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installOutlook(page, "partial");
+  await page.getByRole("button", { name: "两日图览" }).click();
+  const dialog = page.getByRole("dialog", { name: "明后日多地点对比" });
+  const target = dialog.locator(".fg-row").last();
+  const name = await target.locator(".fg-site").evaluate(site => site.firstChild!.textContent!);
+  await target.scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("navigation")).toBeInViewport();
+  const later = dialog.getByRole("group", { name: "选择日期" }).getByRole("button", { name: /后天/ });
+  await expect(later).toBeInViewport();
+  await target.click();
+  await later.click();
+  await expect(dialog.locator("h2")).toHaveText(name);
+  await expect(dialog.locator("h2")).toBeInViewport();
+});
+
 test("两日图览不把火烧云旧值和缺槽展示为有效分数", async ({page}) => {
   await installOutlook(page, "old-and-missing");
   await page.getByRole("button",{name:"两日图览"}).click();

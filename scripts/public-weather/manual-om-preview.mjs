@@ -203,6 +203,12 @@ function serve(incoming, outgoing) {
     }
   }
   if (!["GET", "HEAD"].includes(incoming.method)) return outgoing.writeHead(405).end();
+  // This backend is offline. Read the staged map grid through its existing
+  // disk-cache path instead of attempting a provider refresh on every visit.
+  if (url.pathname === "/api/forecast") {
+    url.searchParams.delete("refresh");
+    url.searchParams.set("cache_only", "1");
+  }
   const snapshot = snapshots.has(url.pathname);
   if (snapshot) {
     if (Date.now() - backend.fetchedAt > PUBLIC_BATCH_RETENTION.maxAgeMs ||

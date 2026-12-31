@@ -728,11 +728,11 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       >
         <div className="fireglow-controls">
           <div className="segmented" role="group" aria-label="晨昏窗口" data-mode="phase">
-            <button type="button" aria-pressed={phase === "evening"} className={phase === "evening" ? "active" : ""} onClick={() => setPhase("evening")}>
-              <Sunset size={14} aria-hidden="true" /> 晚霞
-            </button>
             <button type="button" aria-pressed={phase === "morning"} className={phase === "morning" ? "active" : ""} onClick={() => setPhase("morning")}>
               <Sunrise size={14} aria-hidden="true" /> 朝霞
+            </button>
+            <button type="button" aria-pressed={phase === "evening"} className={phase === "evening" ? "active" : ""} onClick={() => setPhase("evening")}>
+              <Sunset size={14} aria-hidden="true" /> 晚霞
             </button>
           </div>
           <div className="segmented" role="group" aria-label="预测日期" data-mode="range">

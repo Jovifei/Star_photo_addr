@@ -59,12 +59,16 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
   function collection(day: GalleryDay) {
     return day.collectedAt ?? (day.retainedAt ? "旧 " + day.retainedAt : "时间未知");
   }
-  function pick(id: string) {
-    select(id);
-    if (focus.current && getComputedStyle(focus.current).position === "static") {
-      focus.current.scrollIntoView({ block: "start", behavior:
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-    }
+  function showSelection() {
+    const panel = focus.current;
+    if (!panel || getComputedStyle(panel).position !== "static") return;
+    const far = panel.getBoundingClientRect().top < -window.innerHeight;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    panel.scrollIntoView({ block: "start", behavior: far || reduced ? "instant" : "smooth" });
+  }
+  function chooseDay(day: number) {
+    setIndex(day === 0 ? 0 : 1);
+    showSelection();
   }
   return <div className="fg" data-topic={topic}>
     <div className="fg-nav">{navigation}</div>
@@ -72,11 +76,11 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
       <div className="fg-tools">
         <div className="fg-switch" role="group" aria-label="选择日期">
           {days.map((d, i) => <button type="button" key={d.date} aria-pressed={index === i}
-            onClick={() => setIndex(i === 0 ? 0 : 1)}>{labels[i]} <small>{shortDate(d.date)}</small></button>)}
+            onClick={() => chooseDay(i)}>{labels[i]} <small>{shortDate(d.date)}</small></button>)}
         </div>
         <div className="fg-switch" role="group" aria-label="选择时段">
           {(["morning","evening"] as const).map((key, i) =>
-            <button type="button" key={key} aria-pressed={phase === key} onClick={() => onPhase(key)}>
+            <button type="button" key={key} aria-pressed={phase === key} onClick={() => { onPhase(key); showSelection(); }}>
               {i === 0 ? <Sunrise/> : <Sunset/>}{moment[i]}</button>)}
         </div>
         {close && <button type="button" className="fg-close" onClick={close} aria-label="关闭对比，返回地图"><X/></button>}
@@ -139,13 +143,13 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
           </div>)}</div> : <><div className="fg-cols fg-labels">
             <span>{query ? filtered.length + " 个结果" : period + (historical ? " · 历史参考" : " · 按分数排序")}</span>
             {days.map((d, i) => <button type="button" key={d.date} aria-pressed={index === i}
-              onClick={() => {setIndex(i === 0 ? 0 : 1);focus.current?.scrollIntoView({block:"nearest"});}}>
+              onClick={() => chooseDay(i)}>
               {labels[i]}{index === i && <ArrowUpDown/>}</button>)}
           </div>
           <div className="fg-rows" key={active.date + phase}>
             {!ranked.length && <p className="fg-note">{query ? "无匹配地点" : active.status}</p>}
             {ranked.map(site => <button className="fg-cols fg-row" type="button" key={site.id}
-              aria-pressed={site.id === selected?.id} onClick={() => pick(site.id)}>
+              aria-pressed={site.id === selected?.id} onClick={() => { select(site.id); showSelection(); }}>
               <span className="fg-site">{site.name}
                 {site.province && <small>{site.province}{!historical && strongest >= 0 && strongest === score(site.id) && " · 最高"}</small>}
               </span>
