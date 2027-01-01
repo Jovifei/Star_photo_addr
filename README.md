@@ -1,5 +1,7 @@
 # 逐星｜星空摄影观测平台
 
+[本地启动](#本地开发) · [开发与验收](docs/README.md) · [工程手册](docs/ENGINEERING_PLAYBOOK.md) · [变更记录](docs/变更记录/)
+
 <p align="center">
   <strong>把“今晚能不能拍、去哪里拍、几点拍”放进同一套地图与摄影决策工作流。</strong>
 </p>
@@ -185,6 +187,8 @@
 
 ## 本地开发
 
+接手已有工作区时先用 `git status -sb` 和 `git rev-parse HEAD` 核实分支、未提交文件和版本。新检出按下列步骤启动。
+
 ```bash
 git clone https://github.com/Jovifei/Star_photo_addr.git
 cd Star_photo_addr
@@ -192,7 +196,7 @@ npm ci
 npm run dev
 ```
 
-默认端口为 `3000`；统一使用 `3100`：
+默认端口为 `3000`。指定 `3100` 端口可用以下命令。
 
 ```bash
 PORT=3100 npm run dev
@@ -335,7 +339,7 @@ Star_photo_addr/
 - [测试说明](docs/testing/TESTING.md)
 - [提交与发布规范](docs/ENGINEERING_PLAYBOOK.md)
 - [版本记录](docs/CHANGELOG.md)与[产品变更历史](CHANGELOG.md)
-- [工程修改跟踪](docs/engineering-change-log/)
+- [工程修改跟踪](docs/变更记录/)与[早期工程记录](docs/engineering-change-log/)
 
 较大功能、Bug 修复或部署变更继续按：
 
