@@ -83,7 +83,7 @@ test("selection follows the chosen date and phase, including a null phase score"
     }
   };
   await collapse();
-  await page.locator('.segmented[data-mode="phase"] button').nth(1).click();
+  await page.getByRole("group", { name: "晨昏窗口" }).getByRole("button", { name: "朝霞", exact: true }).click();
   if (mobile) await expandMobileDataSheet(page);
   await expect(page.locator(".fg-detail-data-status")).toContainText("所选晨晚窗口没有有效评分");
   await collapse();

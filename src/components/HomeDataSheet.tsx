@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { resolveWallHour } from "@/lib/absoluteForecastTime";
 import { forecastSourceFetchedAt } from "@/lib/forecastIntegrity";
+import { formatSourceUpdateTime } from "@/lib/sourceTime";
 import { useStore } from "@/lib/store";
 import { useNightEvidence } from "@/hooks/useNightEvidence";
 import { buildDecisionSummary } from "@/lib/decisionSummary";
@@ -42,7 +43,10 @@ export default function HomeDataSheet({ children, compactContent, candidatePane 
   const rawFacts = matchingForecast ? <section className="mobile-sheet-weather-facts" aria-label="当前时次原始天气">
     <div className="small"><b>{matchingForecast.metadata?.model.toUpperCase()}</b> · {rawHour?.time ?? "所选时次暂无数据"} · {matchingForecast.metadata?.stale ? "旧预报，仅供参考" : manualNight ? "手动批次" : "预报原值"}</div>
     <div className="small">云 {rawValue(rawHour?.cloudCover, "%")} · 雨 {rawValue(rawHour?.precipitation, "mm")} · 风 {rawValue(rawHour?.windSpeed, "m/s")}</div>
-    {manualNight ? <div className="small muted">Open-Meteo AWS · 起报 {matchingForecast.metadata?.providerRunAt} · 采集 {forecastSourceFetchedAt(matchingForecast)}<br />GEFS 三小时降水概率插值，露点、风和天气代码由模型字段推导。</div>
+    {manualNight ? <details>
+      <summary>Open-Meteo AWS · 起报 {formatSourceUpdateTime(matchingForecast.metadata?.providerRunAt)} · 采集 {formatSourceUpdateTime(forecastSourceFetchedAt(matchingForecast))}</summary>
+      <div>起报 {matchingForecast.metadata?.providerRunAt}<br />采集 {forecastSourceFetchedAt(matchingForecast)}<br />GEFS 三小时降水概率插值，露点、风和天气代码由模型字段推导。</div>
+    </details>
       : <div className="small muted">来源 Open-Meteo · 抓取 {forecastSourceFetchedAt(matchingForecast) ?? "未提供"}；评分暂缓不代表这些字段不存在。</div>}
   </section> : null;
   const darkSky = state.mapWorkspace === "sites";

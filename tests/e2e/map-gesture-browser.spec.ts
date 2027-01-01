@@ -254,8 +254,9 @@ test("FireGlow dawn UI labels the selected calendar day and each date in the thr
 
   await page.goto("/fireglow?model=icon");
   const phase = page.locator('.segmented[data-mode="phase"]');
-  await phase.locator("button").nth(1).click();
-  await expect(phase.locator("button").nth(1)).toHaveAttribute("aria-pressed", "true");
+  const dawn = phase.getByRole("button", { name: "朝霞", exact: true });
+  await dawn.click();
+  await expect(dawn).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".fireglow-score b").first()).toHaveText("84/100");
   const baseDate = [...requestedDates][0]!;
   await expect(page.locator(".fireglow-panel-head strong")).toContainText(calendarLabel(baseDate));

@@ -45,8 +45,7 @@ def capture(sites, night, output):
     if not sites or len({site["id"] for site in sites}) != len(sites):
         raise ValueError("Empty or duplicate catalogue")
     started = datetime.now(timezone.utc)
-    start = datetime.combine(night, time(20), SHANGHAI).astimezone(timezone.utc)
-    times = [start + timedelta(hours=i) for i in range(82)]
+    evening = datetime.combine(night, time(20), SHANGHAI).astimezone(timezone.utc)
     budget = TrafficBudget()
     with OpenDataReader(budget) as reader:
         manifests = {d: reader.json(f"{BUCKET}/data_spatial/{d}/latest.json") for d in (*FIELDS, ENSEMBLE)}
@@ -54,10 +53,14 @@ def capture(sites, night, output):
             raise ValueError("Incomplete GFS or GEFS publication")
         # The ensemble can arrive after the deterministic run. Choose one issue for all files.
         run = min(parse_utc(m["reference_time"]) for m in manifests.values())
-        if run >= start:
-            run = start - timedelta(hours=6)
+        if run >= evening:
+            run = evening - timedelta(hours=6)
         if not timedelta(0) <= started - run <= timedelta(hours=18) or run.minute or run.hour % 6:
             raise ValueError("No recent common issue covering the full observing night")
+        # Include the current daytime clock. GEFS interpolation needs an earlier 3h anchor.
+        start = max(evening - timedelta(hours=15), run + timedelta(hours=6))
+        lead = int((evening - start).total_seconds() // 3600)
+        times = [start + timedelta(hours=i) for i in range(lead + 82)]
         prefixes = {d: f"{BUCKET}/data_run/{d}/{run:%Y/%m/%d/%H%MZ}/" for d in FIELDS}
         for domain, prefix in prefixes.items():
             meta = reader.json(prefix + "meta.json")
@@ -66,7 +69,7 @@ def capture(sites, night, output):
             if not set(times).issubset(map(parse_utc, meta["valid_times"])):
                 raise ValueError(f"Incomplete hourly coverage for {domain}")
     points = {d: sorted({grid_point(site, d) for site in sites}) for d in FIELDS}
-    anchors = [start + timedelta(hours=i) for i in range(-3, 85, 3)]
+    anchors = [start + timedelta(hours=i) for i in range(-3, lead + 85, 3)]
     print(f"Run {utc_text(run)}. {len(sites)} points, {len(times)} hours", flush=True)
     fields, probabilities, encoding = {}, {}, {}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:

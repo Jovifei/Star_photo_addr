@@ -13,14 +13,17 @@ export function verifyNightBatch(batch, catalogue, now = Date.now()) {
   const { runAt, fetchedAt, completedAt, times, anchors, rows, objects, traffic } = batch;
   const run = Date.parse(runAt);
   const start = Date.parse(times[0]);
+  const lead = times.length - 82;
+  const evening = start + lead * hour;
   const fetched = Date.parse(fetchedAt);
   const end = Date.parse(completedAt);
   if (!(run <= fetched && fetched <= end && end <= now && end - fetched <= 720000 &&
-      fetched - run <= 18 * hour && run % (6 * hour) === 0 && run < start && start % (24 * hour) === 12 * hour)) {
+      fetched - run <= 18 * hour && run % (6 * hour) === 0 && run < start - 3 * hour &&
+      evening % (24 * hour) === 12 * hour)) {
     throw new Error("Invalid night issue or acquisition time");
   }
-  if (times.length !== 82 || times.some((t, i) => Date.parse(t) !== start + i * hour) ||
-      anchors.length !== 30 || anchors.some((t, i) => Date.parse(t) !== start + (i - 1) * 3 * hour)) {
+  if (lead < 0 || lead > 15 || lead % 3 || times.some((t, i) => Date.parse(t) !== start + i * hour) ||
+      anchors.length !== 30 + lead / 3 || anchors.some((t, i) => Date.parse(t) !== start + (i - 1) * 3 * hour)) {
     throw new Error("Incomplete GFS or GEFS time axis");
   }
   if (!(traffic.requests > 0 && traffic.requests <= 12000 && traffic.rangeBytes > 0 &&
@@ -138,7 +141,8 @@ export async function loadNightPreview(path, catalogue) {
     samples.forEach(forecast.validateRawForecast);
     const locations = forecast.normalizeSurfaceForecasts(rows.map(row => row.site), samples, "gfs", fetchedAt, runAt);
     const times = locations[0].hourly.map(h => h.time);
-    const dates = [0, 24, 48, 72].map(i => times[i].slice(0, 10));
+    const dates = times.filter(time => time.endsWith("T20:00")).map(time => time.slice(0, 10));
+    if (dates.length !== 4) throw new Error("Expected four complete nights");
     const records = {};
     const coordinates = new Map();
     const key = (lat, lon) => lat.toFixed(6) + "," + lon.toFixed(6);

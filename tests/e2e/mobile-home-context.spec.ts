@@ -67,6 +67,20 @@ for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1024, 768]]
     await filter.click();
     const sheet = page.getByTestId("mobile-filter-sheet");
     const slider = sheet.getByRole("slider", { name: "观星评分时间滑窗" });
+    await expect(slider).toBeVisible();
+    const controls = sheet.getByTestId("recommendation-quick-controls");
+    const geometry = await controls.evaluate((root) => {
+      const buttons = Array.from(root.querySelectorAll(".bortle-filter-bar-command button"));
+      return {
+        overflow: root.scrollWidth - root.clientWidth,
+        sizes: buttons.map(button => button.getBoundingClientRect().height),
+        columns: new Set(buttons.map(button => Math.round(button.getBoundingClientRect().left))).size,
+      };
+    });
+    expect(geometry.overflow).toBeLessThanOrEqual(1);
+    expect(geometry.sizes).toHaveLength(4);
+    expect(Math.min(...geometry.sizes)).toBeGreaterThanOrEqual(44);
+    expect(geometry.columns).toBe(2);
     if (await slider.isEnabled()) {
       const beforeScoreTime = await slider.inputValue();
       await slider.press("ArrowRight");
