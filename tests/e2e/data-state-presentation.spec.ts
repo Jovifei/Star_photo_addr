@@ -122,6 +122,7 @@ test("candidate comparison uses one Best Match batch and preserves ICON facts wh
   });
   const candidateBatchSizes: number[] = [];
   const candidateModels: string[] = [];
+  let candidateSourceTime = "";
   const selectedModels: string[] = [];
   await page.route("**/api/forecast?**", async (route) => {
     const url = new URL(route.request().url());
@@ -140,6 +141,10 @@ test("candidate comparison uses one Best Match batch and preserves ICON facts wh
       14,
       model,
     );
+    const candidateIndex = latitudes.indexOf("31.6");
+    if (candidateIndex >= 0 && model === "best_match") {
+      candidateSourceTime = locations[candidateIndex].metadata.sourceFetchedAt;
+    }
     for (const location of locations) {
       location.hourly = location.hourly.map((hour: HourWeather) => ({
         ...hour, cloudCover: 35, precipitationProbability: 15, windSpeed: 3.4,
@@ -154,7 +159,8 @@ test("candidate comparison uses one Best Match batch and preserves ICON facts wh
   await expect(card).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => candidateBatchSizes, { timeout: 20_000 }).toEqual([6]);
   await expect.poll(() => candidateModels, { timeout: 20_000 }).toEqual(["best_match"]);
-  await expect(card.getByTestId("candidate-provenance")).toContainText("原始抓取：2026-", { timeout: 20_000 });
+  expect(new Date(candidateSourceTime).toISOString()).toBe(candidateSourceTime);
+  await expect(card.getByTestId("candidate-provenance")).toContainText("原始抓取：" + candidateSourceTime, { timeout: 20_000 });
   await expect.poll(async () => card.locator(".candidate-score-number strong").textContent(), { timeout: 20_000 }).toMatch(/^\d+$/);
   await expect(card.getByTestId("candidate-provenance")).toContainText("最佳匹配");
   const selectedRow = page.locator(".star-window-table tbody tr").first();
