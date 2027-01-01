@@ -6,6 +6,10 @@
 
 
 
+## [2027-01-01] 开发入口与历史归档
+
+根目录的启动和交接说明并入[项目首页](../README.md)与[工程索引](./README.md)。旧版交接、浏览器报告及截图归入 [history](./history/)。迁移和恢复步骤见 [STAR-20270101-122](./变更记录/STAR-20270101-122.md)。
+
 ## [2026-11-04] 文档目录归类
 
 - 按功能将 docs 根级文档迁移至 reference/ deployment/ acceptance/ history/ handoff-docs/ 五个类别目录。

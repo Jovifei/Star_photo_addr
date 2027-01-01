@@ -38,6 +38,6 @@ The normal push `git push origin HEAD:refs/heads/codex/data-boundaries-20261012`
 
 ## Artifacts
 
-- Source/test patch: `reports/closeout-20261012/e2e-browser-verification.patch`
-- FireGlow screenshot: `reports/closeout-20261012/fireglow-dawn-calendar-day.png`
+- Source/test patch recorded at the time: `e2e-browser-verification.patch` (outside the tracked archive).
+- [FireGlow screenshot](./fireglow-dawn-calendar-day.png)
 - Browser test source: `tests/e2e/map-gesture-browser.spec.ts`
