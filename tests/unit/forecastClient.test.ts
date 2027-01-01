@@ -24,11 +24,37 @@ function payload(model = "icon", sourceFetchedAt = new Date().toISOString()) {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
 describe("shared forecast client", () => {
+  it("admits an older local GFS file only with its issue, explicit build flag, transport and original clock", async () => {
+    vi.resetModules();
+    vi.stubEnv("NEXT_PUBLIC_STARPHOTO_MANUAL_NIGHT", "1");
+    let now = Date.parse("2026-12-31T14:30:00Z");
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const fetchedAt = "2026-12-31T14:00:00Z";
+    const data = payload("gfs", fetchedAt);
+    Object.assign(data.metadata, { fetchedAt, manualNight: true, providerRunAt: "2026-12-31T06:00:00Z",
+      timeAxisVersion: "epoch-v1", providerValidationVersion: "open-meteo-hourly-v1" });
+    Object.assign(data.locations[0], { fetchedAt, hourly: [{ time: "2026-12-31T22:00", utcOffsetSeconds: 28800,
+      epochSeconds: Date.parse(fetchedAt) / 1000 }] });
+    const headers = new Headers();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(data, { headers })));
+    const { requestForecastResponse } = await import("@/lib/forecastClient");
+    const read = () => requestForecastResponse([POINT], "gfs");
+    expect((await read()).stale).toBe(true);
+    headers.set("X-Star-Weather-Mode", "manual-open-meteo-s3-night");
+    expect((await read()).stale).toBe(false);
+    vi.stubEnv("NEXT_PUBLIC_STARPHOTO_MANUAL_NIGHT", "0");
+    expect((await read()).stale).toBe(true);
+    vi.stubEnv("NEXT_PUBLIC_STARPHOTO_MANUAL_NIGHT", "1");
+    now += 6 * 3600000;
+    expect((await read()).stale).toBe(true);
+  });
+
   it("honors a daily provider cooldown across coordinates and manual refresh", async () => {
     vi.resetModules();
     let now = Date.now();

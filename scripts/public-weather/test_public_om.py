@@ -6,7 +6,23 @@ from unittest.mock import Mock, patch
 from requests import Response
 from urllib3.exceptions import ProtocolError
 
-from fetch_public_om import OpenDataReader, TrafficBudget
+from fetch_public_om import OpenDataReader, TrafficBudget, field_time_slice, parse_utc, same_source
+
+
+class TimeAxis(unittest.TestCase):
+    def test_legacy_receipt_cannot_skip_recapture(self):
+        reference = parse_utc("2026-12-31T06:00:00Z")
+        previous = {"dates": ["2026-12-31"], "runAt": "2026-12-31T06:00:00Z"}
+        self.assertFalse(same_source(None, previous, reference, [reference.date()], "", []))
+
+    def test_each_variable_uses_its_own_first_valid_hour(self):
+        hours = [parse_utc(f"2026-12-31T{hour:02}:00Z") for hour in range(6, 10)]
+        axis = [int(hour.timestamp()) for hour in hours]
+        self.assertEqual(field_time_slice(axis, hours[2:]), slice(2, 4))
+        self.assertEqual(field_time_slice(axis[1:], hours[2:]), slice(1, 3))
+        for invalid in (axis[1:], axis[:2] + axis[3:], axis + axis[-1:]):
+            with self.assertRaises(ValueError):
+                field_time_slice(invalid, hours)
 
 
 def reply(body, status=206, etag='"original"'):
@@ -18,6 +34,13 @@ def reply(body, status=206, etag='"original"'):
 
 
 class RangeIntegrity(unittest.TestCase):
+    def test_rejects_mid_batch_replacement(self):
+        self.budget.note_object("file", 10, '"v1"')
+        for size, version in [(11, '"v1"'), (10, '"v2"')]:
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                self.budget.note_object("file", size, version)
+        self.assertEqual(self.budget.object_report()[0]["etag"], '"v1"')
+
     def setUp(self):
         self.budget = TrafficBudget()
         self.reader = OpenDataReader(self.budget)

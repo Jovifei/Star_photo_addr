@@ -230,7 +230,7 @@ test("reports when the selected fireglow phase has no scores even if the other p
   await expect(page.locator(".fireglow-empty")).toContainText("当前晚霞时段暂无有效评分");
   await expect(page.locator(".fireglow-empty")).not.toContainText("暂无达到 ≥0 分");
 
-  await page.locator('.segmented[aria-label="晨昏窗口"] button').nth(1).click();
+  await page.getByRole("group", { name: "晨昏窗口" }).getByRole("button", { name: "朝霞", exact: true }).click();
   await expect(page.locator(".fireglow-score b").first()).toHaveText("72/100");
   await expect(page.locator(".fireglow-phase-unavailable")).toHaveCount(0);
 });

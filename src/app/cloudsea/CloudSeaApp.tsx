@@ -1,6 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import { cloudFailureNotice, weatherLimitLabel } from "@/lib/topicRequestPolicy";
+import { cloudSeaSchedule, waitCloudSeaDay } from "@/lib/cloudSeaSchedule";
 import BasemapPreview from "@/components/BasemapPreview";
 import { useTopicContext, usePublishTopicContext } from "@/hooks/useTopicContext";
 import SnapshotSourceDisclosure from "@/components/SnapshotSourceDisclosure";
@@ -38,12 +39,12 @@ import {
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
 import ScoreThresholdControl from "@/components/ScoreThresholdControl";
-import { requestManualWeather, requireManualDates, watchManualDay } from "@/lib/manualPublicWeather";
+import { requestManualWeather, requireManualDates, useManualOwner, watchManualDay } from "@/lib/manualPublicWeather";
 import { formatCompactCalendarDate, localDateKey } from "@/lib/nighttime";
 import ResponsiveTopicDetail from "@/components/ResponsiveTopicDetail";
 import CloudSeaWindowEvidence from "./CloudSeaWindowEvidence";
 import { selectCloudSeaWindow } from "@/lib/cloudseaWindowSelection";
-import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, cloudGalleryDay, describeCloudSeaCoverageFallback, type OutlookOffset } from "./CloudSeaOutlook";
+import CloudSeaOutlook, { CLOUD_SEA_OUTLOOK_DAYS, cloudGalleryDay, describeCloudSeaCoverageFallback, isManualCloudHistory, type OutlookOffset } from "./CloudSeaOutlook";
 import "./cloudsea.css";
 
 const CloudSeaSiteDetail = dynamic(() => import("./CloudSeaSiteDetail"), {
@@ -261,6 +262,12 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     if (deadline > retryAtRef.current) {
       retryAtRef.current = deadline;
       cooldownLabel.current = weatherLimitLabel(response.headers) ?? "供应商冷却中";
+      if (response.headers.get("X-Weather-Limit-Source") === "local-budget") {
+        const next = new Date(deadline).toLocaleString("zh-CN", {
+          timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+        });
+        cooldownLabel.current = "整日额度不足，预计 " + next + "（北京时间）可重试";
+      }
       setRetryAt(deadline);
       setCooldownNotice(cooldownLabel.current);
     }
@@ -321,6 +328,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
   const manualControllerRef = useRef<AbortController | null>(null);
   const currentModel = useRef(model);
   const manualPublicWeather = process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_PUBLIC_WEATHER === "1" && model === "gfs";
+  const canCollect = useManualOwner(manualPublicWeather);
 
   useEffect(() => { currentModel.current = model; }, [model]);
   useEffect(() => () => manualControllerRef.current?.abort(), []);
@@ -390,11 +398,29 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
       setLoadProgress({ done: 0, total: activeDates.length });
       try {
         const results: SnapshotLoadResult[] = [];
+        const stagger = forceRefresh && activeDates.length > 1 && !manualPublicWeather;
+        let deadlines: number[] = [];
+        if (stagger) {
+          const schedule = await fetch(`/api/cloudsea/snapshot?model=${model}&budget_days=${activeDates.length}`,
+            { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
+          const plan = await schedule.json();
+          if (controller.signal.aborted) return;
+          deadlines = cloudSeaSchedule(plan.delays, activeDates.length);
+          const duration = plan.delays?.[activeDates.length - 1];
+          if (!schedule.ok || !Number.isFinite(duration) || duration > 180_000 || plan.delays[0] > 0) {
+            setDataNotice(Number.isFinite(duration)
+              ? "多日额度不足，预计最快 " + Math.ceil(duration / 60_000) + " 分钟后可完成。已保留现有结果。"
+              : "暂时无法确认多日额度，已保留现有结果。");
+            return;
+          }
+          setDataNotice("按日分批更新，预计至少 " + Math.ceil(duration / 60_000) + " 分钟。");
+        }
         let providerCooldown = false;
         // Do not fan out all three dates at once: each date already fans out
         // surface plus pressure batches, and the provider may throttle the
         // last date even though today/tomorrow succeeded.
         for (const date of activeDates) {
+          if (stagger) await waitCloudSeaDay(deadlines, results.length, baseDate, controller.signal);
           if (controller.signal.aborted) return;
           let lastError: string | undefined = "云海快照不可用";
           let snapshot: CloudSeaSnapshot | null = null;
@@ -412,7 +438,8 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               attemptController.abort();
             }, SNAPSHOT_REQUEST_TIMEOUT_MS);
             try {
-              const url = `/api/cloudsea/snapshot?date=${date}&model=${model}&refresh=${forceRefresh ? "1" : "0"}`;
+              const url = `/api/cloudsea/snapshot?date=${date}&model=${model}&refresh=${forceRefresh ? "1" : "0"}` +
+                (stagger ? "&batch_day=" + baseDate : "");
               const response = await fetch(url, {
                 cache: "no-store",
                 signal: attemptController.signal,
@@ -461,12 +488,18 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
               window.clearTimeout(timeoutTimer);
               controller.signal.removeEventListener("abort", forwardAbort);
             }
-            if (providerCooldown || timedOut) break;
+            if (providerCooldown || timedOut || stagger) break;
             if (attempt === 0) {
               await new Promise((resolve) => setTimeout(resolve, 600));
             }
           }
+          if (controller.signal.aborted || snapshotEpoch.current !== epoch || snapshotRequestIdRef.current !== requestId) return;
           results.push({ date, snapshot, error: lastError, batch: lastBatch });
+          if (stagger && (!snapshot || providerCooldown || snapshot.refreshError || snapshot.stale ||
+              snapshot.coverageFallback || baseDate !== localDateKey(new Date(), "Asia/Shanghai"))) {
+            setDataNotice("多日更新未完成，保留现有结果。" + (providerCooldown ? cooldownLabel.current : lastError ?? ""));
+            return;
+          }
           setLoadProgress({ done: results.length, total: activeDates.length });
           if (providerCooldown) {
             for (const pendingDate of activeDates.slice(results.length)) results.push({ date: pendingDate, snapshot: null, error: cooldownLabel.current + "，稍后读取后续日期", batch: null });
@@ -553,7 +586,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
         }
       }
     },
-    [activeDates, model, primaryKey, recordCooldown],
+    [activeDates, baseDate, manualPublicWeather, model, primaryKey, recordCooldown],
   );
 
   useEffect(() => {
@@ -808,6 +841,13 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
     setRange(next);
   };
   const refreshPublicWeather = async () => {
+    if (!canCollect) {
+      setManualNotice("正在重新读取电脑上的合格批次。采集新预报请使用本机授权页。");
+      setOutlookRevision(value => value + 1);
+      await fetchSnapshots(false);
+      setManualNotice("本机备源 · 只读预览，采集新预报请使用电脑授权页。");
+      return;
+    }
     if (manualControllerRef.current) return;
     const controller = new AbortController();
     manualControllerRef.current = controller;
@@ -949,7 +989,7 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             className="cloudsea-refresh"
             onClick={() => void (manualPublicWeather ? refreshPublicWeather() : fetchSnapshots(true))}
             disabled={manualPublicWeather ? manualProgress !== null : refreshing || cooling}
-            title="强制更新最新云海条件数据"
+            title={manualPublicWeather && !canCollect ? "重新读取电脑发布的批次" : "强制更新最新云海条件数据"}
           >
             <RefreshCw
               size={14}
@@ -957,15 +997,19 @@ export default function CloudSeaApp({ initialSearch, initialDate }: { initialSea
             />
             <span>{manualPublicWeather && manualProgress
               ? manualProgress.totalHours > 0 ? `更新中 ${manualProgress.doneHours}/${manualProgress.totalHours}` : "正在准备更新..."
-              : refreshing ? "正在计算..." : cooling && !manualPublicWeather ? "冷却中" : "更新数据"}</span>
+              : refreshing ? "正在计算..." : cooling && !manualPublicWeather ? "冷却中"
+              : manualPublicWeather ? canCollect ? "手动采集" : "重新读取" : "更新数据"}</span>
           </button>
-          {nativePressureModel && <GalleryButton render={() => ({
-            topic: "cloudsea", sites: CLOUD_SEA_SITES, phase, onPhase: setPhase,
-            initialId: selectedSiteId, initialDay: range === 2 ? 1 : 0,
-            source: model.toUpperCase(), navigation: <NavTabs />,
-            days: comparisonDays.map(day => cloudGalleryDay(day, phase, model, scoreThreshold)),
-            onMap: (id, offset) => openOutlook(offset, id),
-          })} />}
+          {nativePressureModel && <GalleryButton render={() => {
+            const historical = manualPublicWeather && isManualCloudHistory(comparisonDays);
+            return {
+              topic: "cloudsea", sites: CLOUD_SEA_SITES, phase, onPhase: setPhase,
+              initialId: selectedSiteId, initialDay: range === 2 ? 1 : 0,
+              source: model.toUpperCase(), navigation: <NavTabs />, historical,
+              days: comparisonDays.map(day => cloudGalleryDay(day, phase, model, scoreThreshold, historical)),
+              onMap: (id, offset) => openOutlook(offset, id),
+            };
+          }} />}
         </div>
       </ProductHeader>
       {manualNotice && <p role="status" className="location-transfer-notice">{manualNotice}</p>}

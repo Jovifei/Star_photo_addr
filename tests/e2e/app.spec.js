@@ -40,7 +40,10 @@ test("跨日期进入首页时首屏水合、日期与导航一致", async ({ pa
     }
   });
   await page.goto("/");
-  await expect(page.locator(".nav-tabs")).toBeVisible();
+  const navigation = page.getByRole("navigation", { name: "页面导航" });
+  await expect(navigation).toHaveCount(1);
+  await expect(navigation).toBeVisible();
+  await expect(navigation.getByRole("link")).toHaveCount(4);
   const dateParts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Shanghai",
     month: "numeric",

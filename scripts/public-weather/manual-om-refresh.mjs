@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { signPair, verifyPair } from "./standby-delivery.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -39,6 +40,9 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
   const clock = typeof options.clock === "function" ? options.clock : () => new Date();
   const runCommand = typeof options.run === "function" ? options.run : run;
   let running = null;
+  const journal = options.journal;
+  const keys = journal && generateKeyPairSync("ed25519");
+  let cancel;
 
   async function prune(reserve = false) {
     const pointer = await readActivePointer(root);
@@ -56,10 +60,18 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
 
   async function capture(job) {
     const folder = resolve(root, job.id);
+    const challenge = randomUUID();
     const catalogueFile = resolve(folder, "catalogue.json");
     const weatherFile = resolve(folder, "weather.json");
     const state = resolve(folder, "state");
-    const signal = controller.signal;
+    const abort = new AbortController();
+    cancel = () => abort.abort();
+    const signal = AbortSignal.any([controller.signal, abort.signal, AbortSignal.timeout(880_000)]);
+    const check = () => {
+      signal.throwIfAborted();
+      journal?.check(job, clock().getTime());
+      if (!sameDates(job.dates, targetDates(clock()))) throw new Error("公开气象批次跨上海午夜，已放弃启用");
+    };
     await prune(true);
     await mkdir(folder);
     job.stage = "catalogue";
@@ -71,11 +83,20 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
       throw new Error("新批未启用：两专题目录已变化");
     }
     job.stage = "fetching";
+    const previous = journal && options.previousReceipt?.();
+    let unchanged = false;
     await runCommand("python", [script("fetch_public_om.py"), catalogueFile, weatherFile,
+      ...(previous ? ["--previous-receipt", previous] : []),
       "--date", job.dates[0], "--date", job.dates[1], ...(expected ? ["--all-fireglow"] : [])],
       resolve(folder, "fetch.log"), signal, (line) => {
+      if (line.startsWith("Unchanged source ")) unchanged = true;
       if (line.startsWith("Pressure valid ")) job.doneHours += 1;
     });
+    check();
+    if (previous && unchanged) {
+      job.state = job.stage = "unchanged";
+      return;
+    }
     job.stage = "generating";
     await runCommand(process.execPath, [script("adapter.mjs"), "generate", weatherFile, state], resolve(folder, "score.log"), signal);
     if (!sameDates(job.dates, targetDates(clock()))) {
@@ -100,7 +121,16 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
       throw new Error("公开气象批次跨上海午夜，已放弃启用");
     }
     job.stage = "activating";
-    await activate(state, job.id, { ...qualification, batchId: job.id, dates: [...job.dates] });
+    check();
+    if (journal) {
+      const task = { id: job.id, batchId: job.id, dates: job.dates, issued: Date.parse(job.createdAt), challenge,
+        environment: "local", scoreVersion: expected.scoreVersion };
+      const pair = signPair(qualification, catalogue, task, clock().getTime(), keys.privateKey);
+      const manifest = verifyPair(pair, keys.publicKey, qualification, catalogue, task, clock().getTime());
+      job.delivery = { bytes: pair.bytes.length, common: manifest.common, comparable: manifest.comparable };
+      await writeFile(resolve(folder, "cloudsea-delivery.json"), pair.bytes, { flag: "wx" });
+    }
+    await activate(state, job.id, { ...qualification, batchId: job.id, dates: [...job.dates] }, check);
     const pointer = await readActivePointer(root);
     if (!pointer || pointer.batch !== job.id || !sameDates(pointer.dates, job.dates)) {
       throw new Error("活动指针读回批号或日期不一致");
@@ -123,7 +153,14 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
     }
 
     if (incoming.method === "GET") {
-      const job = jobs.get(url.searchParams.get("id"));
+      let job = jobs.get(url.searchParams.get("id"));
+      if (!job && journal) {
+        const saved = journal.read();
+        if (saved?.id === url.searchParams.get("id")) job = saved;
+      }
+      if (job?.state === "running" && clock().getTime() >= (job.issued ?? Date.parse(job.createdAt)) + 900_000) {
+        return send(410, { error: "更新任务已超时，未重新取数。" });
+      }
       if (job) send(200, job);
       else send(404, { error: "找不到此更新任务" });
       return;
@@ -132,9 +169,19 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
     if (incoming.headers.origin !== origin || incoming.headers["x-star-weather-mode"] !== mode) {
       return send(403, { error: "请从局域网预览页面手动更新" });
     }
+    if (journal && url.searchParams.has("cancel")) {
+      if (!running || running.id !== url.searchParams.get("cancel")) return send(404, { error: "找不到此更新任务" });
+      if (running.stage === "activating") return send(409, { error: "已进入切换检查，请等待结果" });
+      cancel();
+      return send(202, { id: running.id, state: "canceling" });
+    }
     if (!running) {
       const job = { id: randomUUID(), state: "running", stage: "queued", doneHours: 0, totalHours: 14,
         dates: targetDates(clock()), createdAt: clock().toISOString() };
+      if (journal) {
+        const saved = journal.start(job, Date.parse(job.createdAt));
+        if (saved.id !== job.id) return send(202, saved);
+      }
       running = job;
       jobs.set(job.id, job);
       if (jobs.size > 8) jobs.delete(jobs.keys().next().value);
@@ -148,7 +195,11 @@ export function createManualPublicRefresh(root, origin, activate, options = {}) 
           ? message
           : "公开气象更新失败，已保留现有批次。";
         job.failedAt = clock().toISOString();
-      }).finally(() => { running = null; });
+      }).finally(() => {
+        try { journal?.finish(job, clock().getTime()); }
+        catch { console.error("更新任务结束状态未持久化，保留原租约"); }
+        running = null;
+      });
     }
     send(202, running);
   }

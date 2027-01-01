@@ -1,6 +1,7 @@
 import { validAbsoluteHours } from "./absoluteForecastTime";
 import type { ForecastModel, ForecastResponse, LocationForecast } from "./types";
-import { dataAgeMs, forecastAgeMs, FORECAST_FRESH_MS } from "./forecastIntegrity";
+import { dataAgeMs, forecastAgeMs, FORECAST_FRESH_MS, MAX_FORECAST_AGE_MS } from "./forecastIntegrity";
+import { PROVIDER_VALIDATION_VERSION } from "./providerWeatherIntegrity";
 
 type Coordinates = { latitude: number; longitude: number };
 export interface ForecastClientResult {
@@ -118,13 +119,27 @@ function normalizeResponse(
     throw new Error("天气响应地点坐标映射不一致");
   }
   const headerStale = response.headers.get("X-Data-Stale") === "true";
+  // A manual GFS file has one immutable issue and the same expiry as its catalogue scores.
+  const batch = body.metadata;
+  const manualNight = process.env.NEXT_PUBLIC_STARPHOTO_MANUAL_NIGHT === "1" && model === "gfs" &&
+    response.headers.get("X-Star-Weather-Mode") === "manual-open-meteo-s3-night" && batch.manualNight === true &&
+    batch.sourceFetchedAt === batch.fetchedAt && typeof batch.providerRunAt === "string" &&
+    batch.timeAxisVersion === "epoch-v1" && batch.providerValidationVersion === PROVIDER_VALIDATION_VERSION &&
+    Date.parse(batch.providerRunAt) <= Date.parse(batch.fetchedAt) &&
+    Date.parse(batch.fetchedAt) - Date.parse(batch.providerRunAt) <= 18 * 3600000 &&
+    body.locations.every(({ fetchedAt, metadata }) => fetchedAt === batch.fetchedAt &&
+      metadata?.manualNight === true && metadata.providerRunAt === batch.providerRunAt &&
+      metadata.timeAxisVersion === "epoch-v1" && metadata.providerValidationVersion === PROVIDER_VALIDATION_VERSION &&
+      metadata.fetchedAt === fetchedAt && metadata.sourceFetchedAt === fetchedAt);
+  const maxAge = manualNight ? MAX_FORECAST_AGE_MS : FORECAST_FRESH_MS;
   const stale =
     headerStale ||
+    (batch.manualNight === true && !manualNight) ||
     body.metadata.stale ||
     body.locations.some((location) => location.metadata?.stale === true) ||
-    dataAgeMs(body.metadata.fetchedAt) > FORECAST_FRESH_MS ||
-    (body.metadata.sourceFetchedAt !== undefined && dataAgeMs(body.metadata.sourceFetchedAt) > FORECAST_FRESH_MS) ||
-    body.locations.some((location) => forecastAgeMs(location) > FORECAST_FRESH_MS);
+    dataAgeMs(body.metadata.fetchedAt) > maxAge ||
+    (body.metadata.sourceFetchedAt !== undefined && dataAgeMs(body.metadata.sourceFetchedAt) > maxAge) ||
+    body.locations.some((location) => forecastAgeMs(location) > maxAge);
   const metadata = {
     ...body.metadata,
     stale,

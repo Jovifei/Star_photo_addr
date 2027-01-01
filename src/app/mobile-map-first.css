@@ -596,9 +596,63 @@
 
   .mobile-filter-sheet-content .recommendation-quick-controls {
     display: grid;
-    gap: 14px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
     width: 100%;
   }
+  .mobile-filter-sheet .recommendation-quick-label,
+  .mobile-filter-sheet .recommendation-quick-slider > span > span,
+  .mobile-filter-sheet .recommendation-quick-slider strong,
+  .mobile-filter-sheet .recommendation-quick-toggle {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .mobile-filter-sheet .recommendation-quick-slider input[type="range"] {
+    min-height: 44px;
+    margin: 0;
+  }
+  .mobile-filter-sheet .recommendation-quick-toggle {
+    white-space: normal;
+    min-height: 48px;
+  }
+  /* The sheet is portalled to body, outside the desktop command bar. */
+  .mobile-filter-sheet .bortle-filter-bar-command {
+    position: static;
+    transform: none;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+  .mobile-filter-sheet .bortle-filter-bar-command button {
+    min-height: 58px;
+    border-radius: 8px;
+    padding: 7px 9px;
+    gap: 6px;
+    opacity: 1;
+  }
+  .mobile-filter-sheet .bortle-filter-bar-command button[aria-pressed="true"] {
+    background: #12383e;
+    border-color: var(--green);
+  }
+  .mobile-filter-sheet .bortle-filter-bar-command button > span {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 3px 6px;
+    flex: 1;
+    text-align: left;
+  }
+  .mobile-filter-sheet .bortle-filter-bar-command i { width: 9px; height: 9px; flex: none; }
+  .mobile-filter-sheet .bortle-filter-bar-command em { grid-area: 2 / 1 / 3 / 3; line-height: 1.4; font-style: normal; font-size: 12px; font-weight: 400; }
+  .mobile-filter-sheet .bortle-filter-bar-command small { text-align: right; font-size: 12px; }
+  .mobile-filter-sheet .bortle-filter-bar-command button:focus-visible { outline: 2px solid var(--green-soft); }
+  .mobile-filter-sheet .bortle-filter-bar-command button:active { background: #1e5154; }
+  .mobile-sheet-weather-facts { font-size: 13px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+  .mobile-sheet-weather-facts details { color: var(--muted); font-size: 12px; }
+  .mobile-sheet-weather-facts summary { cursor: pointer; line-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

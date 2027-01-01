@@ -1,25 +1,12 @@
 
-import { createRequire } from "node:module";
+import { weatherModules } from "./weather-modules.mjs";
 import { inspectFireglowScope } from "./batch-qualification.mjs";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL, fileURLToPath } from "node:url";
 import { normalizeOmNativeElevation, normalizeOmPressurePercentage } from "./om-encoding.mjs";
 
-const repo = resolve(process.env.STARPHOTO_SOURCE_ROOT ?? fileURLToPath(new URL("../..", import.meta.url)));
-const require = createRequire(repo + "/package.json");
-const { createServer } = await import(pathToFileURL(require.resolve("vite")).href);
-const server = await createServer({
-  root: repo,
-  configFile: false,
-  resolve: { alias: { "@": repo + "/src" } },
-  server: { middlewareMode: true, hmr: false, ws: false },
-  appType: "custom",
-  cacheDir: resolve(process.env.STARPHOTO_PROGRAM_CACHE_DIR ?? repo + "/node_modules/.cache/star-public-weather"),
-  optimizeDeps: { noDiscovery: true, include: [] },
-  logLevel: "error",
-});
+const server = await weatherModules();
 
 try {
   const [{ CLOUD_SEA_SITES }, { OBSERVING_SITES }, { buildCloudSeaSnapshot, CLOUD_SEA_SCORE_VERSION },
@@ -59,6 +46,7 @@ try {
     if (!inputArg || !outputArg) throw new Error("Usage: node adapter.mjs generate <batch.json> <empty-output-directory>");
     const batch = JSON.parse(await readFile(resolve(inputArg), "utf8"));
     if (batch.version !== 1 || batch.source !== "open-meteo-s3" || batch.model !== "gfs") throw new Error("Unknown source identity");
+    if (batch.surfaceTimeAxis !== "om-variable-time-v1") throw new Error("Unverified surface time axis");
     const fireScope = inspectFireglowScope(batch, OBSERVING_SITES);
     const cloudSiteCount = Object.keys(batch.cloudSea ?? {}).length;
     if (batch.cloudSeaScope === "catalogue" &&
@@ -371,6 +359,7 @@ try {
       completedAt: batch.completedAt, source: batch.source, model: batch.model, dates: batch.dates,
       ...fireScope, cloudSiteCount, catalogueSize: CLOUD_SEA_SITES.length, catalogueHash, contract,
       referenceByDomain: batch.referenceByDomain, surfaceEncoding: batch.surfaceEncoding,
+      surfaceTimeAxis: batch.surfaceTimeAxis,
       pressureEncoding: batch.pressureEncoding, sourceObjects: objects, limits: batch.limits,
       traffic: batch.traffic, backoffs: Array.isArray(batch.backoffs) ? batch.backoffs : [],
       pressureAdjustmentCount: pressureAdjustments.length,

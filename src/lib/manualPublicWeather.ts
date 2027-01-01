@@ -1,4 +1,50 @@
 import { localDateKey } from "./nighttime";
+import { useEffect, useState } from "react";
+import { FIRE_GLOW_FRESH_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
+import type { FireGlowSnapshot } from "./fireglow";
+
+// readFireglowPair has already checked the batch header, dates and catalogue.
+// Age alone may permit a separate comparison, never a fresh recommendation.
+export function manualFireAge(pair: Record<string, FireGlowSnapshot | null>, now: number) {
+  const days = Object.values(pair);
+  if (days.length !== 2 || !now) return "unavailable";
+  const times = new Set<string>();
+  const runs = new Set<string>();
+  for (const day of days) {
+    if (!day || day.model !== "gfs" || day.refreshError || day.sourceQuality?.staleScope === "snapshot") return "unavailable";
+    for (const id of Object.keys(day.sites)) {
+      const sources = day.provenance?.sourcesBySite[id];
+      const source = sources?.[0];
+      if (sources?.length !== 1 || !source?.sourceFetchedAt || !source.providerRunAt ||
+          source.provider !== "Open-Meteo" || source.model !== "gfs" || source.dataset !== "surface" ||
+          day.sourceQuality?.bySite[id]?.status !== "available") return "unavailable";
+      times.add(source.sourceFetchedAt);
+      runs.add(source.providerRunAt);
+    }
+  }
+  if (times.size !== 1 || runs.size !== 1) return "unavailable";
+  const age = fireGlowSourceTimeAgeMs([...times][0], now);
+  if (age > 6 * 3600_000) return "unavailable";
+  return age > FIRE_GLOW_FRESH_MS ? "reference" : "fresh";
+}
+
+export function useManualOwner(enabled: boolean) {
+  const [owner, setOwner] = useState(false);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    const check = async () => {
+      try {
+        const res = await fetch("/api/manual-public-weather/access", { cache: "no-store", signal: controller.signal });
+        setOwner(res.ok && (await res.json()).owner === true);
+      } catch { if (!controller.signal.aborted) setOwner(false); }
+    };
+    void check();
+    window.addEventListener("focus", check);
+    return () => { controller.abort(); window.removeEventListener("focus", check); };
+  }, [enabled]);
+  return enabled && owner;
+}
 
 export type ManualProgress = { doneHours: number; totalHours: number };
 
@@ -43,28 +89,45 @@ export function requireManualDates(dates: unknown) {
 // Both preview topics join one explicit acquisition. A GET must never start a job.
 export async function requestManualWeather(signal: AbortSignal, onProgress: (progress: ManualProgress) => void) {
   const headers = { "X-Star-Weather-Mode": "manual-open-meteo-s3" };
-  const started = await fetch("/api/manual-public-weather/refresh", {
-    method: "POST", headers, signal,
-  });
+  const path = "/api/manual-public-weather/refresh";
+  const storage = typeof window === "undefined" ? null : window.sessionStorage;
+  const existing = storage?.getItem(path);
+  const started = existing
+    ? await fetch(path + "?id=" + encodeURIComponent(existing), { headers, signal, cache: "no-store" })
+    : await fetch(path, { method: "POST", headers, signal });
   const initial = await started.json();
-  if (!started.ok || typeof initial.id !== "string" || !initial.id) {
+  if (!started.ok || typeof initial.id !== "string" || !initial.id || (existing && initial.id !== existing)) {
+    storage?.removeItem(path);
     throw new Error(initial.error ?? "无法开始手动更新");
   }
   const id: string = initial.id;
+  storage?.setItem(path, id);
   let job = initial;
-  const deadline = Date.now() + 30 * 60_000;
+  const deadline = Date.now() + 15 * 60_000;
   while (job.state === "running") {
-    if (Date.now() >= deadline) throw new Error("等待更新超时，请稍后重新查看");
+    if (Date.now() >= deadline) {
+      storage?.removeItem(path);
+      throw new Error("等待更新超时，请稍后重新查看");
+    }
     if (Number.isFinite(job.doneHours) && Number.isFinite(job.totalHours)) {
       onProgress({ doneHours: job.doneHours, totalHours: job.totalHours });
     }
     await new Promise((resolve) => setTimeout(resolve, 2000));
+    if (typeof document !== "undefined" && document.hidden) {
+      signal.throwIfAborted();
+      continue;
+    }
     const response = await fetch("/api/manual-public-weather/refresh?id=" + encodeURIComponent(id), {
       headers, cache: "no-store", signal,
     });
     job = await response.json();
-    if (!response.ok || job.id !== id) throw new Error(job.error ?? "无法读取更新进度");
+    if (!response.ok || job.id !== id) {
+      storage?.removeItem(path);
+      throw new Error(job.error ?? "无法读取更新进度");
+    }
   }
+  storage?.removeItem(path);
+  if (job.state === "unchanged") throw new Error("已核对上游，预报文件未变化。保留原采集时间。");
   if (job.state !== "ready") throw new Error(job.error ?? "天气更新失败");
   return { id, requiredDates: requireManualDates(job.dates) };
 }

@@ -212,6 +212,7 @@ export interface ObservationSnapshot {
 }
 
 export interface ForecastMetadata {
+  manualNight?: boolean;
   providerValidationVersion?: string;
   timeAxisVersion?: "epoch-v1";
   source: "Open-Meteo";

@@ -26,13 +26,14 @@ export type GalleryProps = {
   initialId?: string | null;
   initialDay: 0 | 1;
   source: string;
+  historical?: boolean;
   navigation: ReactNode;
   onMap: (id: string, offset: 1 | 2) => void;
   close?: () => void;
 };
 
 export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay, initialId,
-  source, navigation, onMap, close }: GalleryProps) {
+  source, historical = false, navigation, onMap, close }: GalleryProps) {
   const [index, setIndex] = useState(initialDay);
   const [pinned, select] = useState(initialId);
   const [query, search] = useState("");
@@ -58,12 +59,16 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
   function collection(day: GalleryDay) {
     return day.collectedAt ?? (day.retainedAt ? "旧 " + day.retainedAt : "时间未知");
   }
-  function pick(id: string) {
-    select(id);
-    if (focus.current && focus.current.getBoundingClientRect().top < 0) {
-      focus.current.scrollIntoView({ block: "start", behavior:
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-    }
+  function showSelection() {
+    const panel = focus.current;
+    if (!panel || getComputedStyle(panel).position !== "static") return;
+    const far = panel.getBoundingClientRect().top < -window.innerHeight;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    panel.scrollIntoView({ block: "start", behavior: far || reduced ? "instant" : "smooth" });
+  }
+  function chooseDay(day: number) {
+    setIndex(day === 0 ? 0 : 1);
+    showSelection();
   }
   return <div className="fg" data-topic={topic}>
     <div className="fg-nav">{navigation}</div>
@@ -71,11 +76,11 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
       <div className="fg-tools">
         <div className="fg-switch" role="group" aria-label="选择日期">
           {days.map((d, i) => <button type="button" key={d.date} aria-pressed={index === i}
-            onClick={() => setIndex(i === 0 ? 0 : 1)}>{labels[i]} <small>{shortDate(d.date)}</small></button>)}
+            onClick={() => chooseDay(i)}>{labels[i]} <small>{shortDate(d.date)}</small></button>)}
         </div>
         <div className="fg-switch" role="group" aria-label="选择时段">
           {(["morning","evening"] as const).map((key, i) =>
-            <button type="button" key={key} aria-pressed={phase === key} onClick={() => onPhase(key)}>
+            <button type="button" key={key} aria-pressed={phase === key} onClick={() => { onPhase(key); showSelection(); }}>
               {i === 0 ? <Sunrise/> : <Sunset/>}{moment[i]}</button>)}
         </div>
         {close && <button type="button" className="fg-close" onClick={close} aria-label="关闭对比，返回地图"><X/></button>}
@@ -83,7 +88,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
       <div className="fg-grid">
         <div className="fg-left" ref={focus}>
           <div className="fg-photo">
-            <div className="fg-stamp">{source}</div>
+            <div className="fg-stamp">{source}{historical && " · 历史参考"}</div>
             <span className="fg-credit">示意图</span>
             <div aria-live="polite" aria-atomic="true">
               <div className="fg-subject" key={active.date + phase + selected?.id}>
@@ -104,7 +109,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
             </div>
           </div>
           <div className="fg-stats">
-            <span>当日有效 <b>{active.values.size}</b> / {sites.length}</span>
+            <span>{historical ? "历史评分" : "当日有效"} <b>{active.values.size}</b> / {sites.length}</span>
             <span>两日可比 <b>{commonCount}</b></span>
             {active.layers != null && <span>完整 17 层 <b>{active.layers}</b> / {sites.length}</span>}
           </div>
@@ -116,7 +121,7 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
               {days.map((day,i) => <p key={day.date} className="fg-time">
                 {labels[i]} · {collection(day)} · {day.status}
               </p>)}
-              <p>北京时间，取各日最早采集时间。两日可比只统计两天均有有效分的地点。</p>
+              <p>北京时间，取各日最早采集时间。{historical ? "同批预报已超过 30 分钟，仅供回看。" : "两日可比只统计两天均有有效分的地点。"}</p>
               {value?.clouds?.some(Number.isFinite) && <div className="fg-clouds" aria-label="分层云量">
               {value.clouds.map((cover,i) => <div key={i}><span>{["高云","中云","低云"][i]}</span>
                 <meter min="0" max="100" value={cover ?? 0} aria-hidden="true"/>
@@ -136,17 +141,17 @@ export function ForecastGallery({ topic, sites, days, phase, onPhase, initialDay
           {empty ? <div className="fg-summary">{days.map((day,i) => <div key={day.date}>
             <b>{labels[i]} {shortDate(day.date)}</b><span>{day.status} · {collection(day)}</span>
           </div>)}</div> : <><div className="fg-cols fg-labels">
-            <span>{query ? filtered.length + " 个结果" : period + " · 按分数排序"}</span>
+            <span>{query ? filtered.length + " 个结果" : period + (historical ? " · 历史参考" : " · 按分数排序")}</span>
             {days.map((d, i) => <button type="button" key={d.date} aria-pressed={index === i}
-              onClick={() => {setIndex(i === 0 ? 0 : 1);focus.current?.scrollIntoView({block:"nearest"});}}>
+              onClick={() => chooseDay(i)}>
               {labels[i]}{index === i && <ArrowUpDown/>}</button>)}
           </div>
           <div className="fg-rows" key={active.date + phase}>
             {!ranked.length && <p className="fg-note">{query ? "无匹配地点" : active.status}</p>}
             {ranked.map(site => <button className="fg-cols fg-row" type="button" key={site.id}
-              aria-pressed={site.id === selected?.id} onClick={() => pick(site.id)}>
+              aria-pressed={site.id === selected?.id} onClick={() => { select(site.id); showSelection(); }}>
               <span className="fg-site">{site.name}
-                {site.province && <small>{site.province}{strongest >= 0 && strongest === score(site.id) && " · 最高"}</small>}
+                {site.province && <small>{site.province}{!historical && strongest >= 0 && strongest === score(site.id) && " · 最高"}</small>}
               </span>
               {days.map((day, i) => {
                 const entry = day.values.get(site.id);

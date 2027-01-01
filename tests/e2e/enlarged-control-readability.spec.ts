@@ -307,15 +307,21 @@ function overlap(a: Box, b: Box) {
 }
 
 async function checkGroups(groups: { label: string; locator: Locator }[], container: Locator, label: string, evidence: Evidence) {
-  const outer = await container.boundingBox();
-  expect(outer, `${label} container`).not.toBeNull();
-  const boxes: { label: string; box: Box }[] = [];
+  // A tick transition changes the height of the entire bar. Measure the parent and all children in one frame.
+  const handles = await Promise.all(groups.map(group => group.locator.elementHandle()));
+  const [outer, ...rects] = await container.evaluate((parent, children) =>
+    [parent, ...children].map(element => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height };
+    }), handles).finally(() => Promise.all(handles.map(handle => handle.dispose())));
+  expect(outer.width, label).toBeGreaterThan(0);
+  expect(outer.height, label).toBeGreaterThan(0);
+  const boxes = groups.map(({ label }, index) => ({ label, box: rects[index] }));
   const failures: string[] = [];
-  for (const group of groups) {
-    const box = await group.locator.boundingBox();
-    expect(box, group.label).not.toBeNull();
-    boxes.push({ label: group.label, box: box! });
-    if (!inside(box!, outer!)) failures.push(`${group.label} exceeds ${label}`);
+  for (const group of boxes) {
+    expect(group.box.width, group.label).toBeGreaterThan(0);
+    expect(group.box.height, group.label).toBeGreaterThan(0);
+    if (!inside(group.box, outer)) failures.push(`${group.label} exceeds ${label}`);
   }
   for (let a = 0; a < boxes.length; a++) for (let b = a + 1; b < boxes.length; b++) {
     if (overlap(boxes[a].box, boxes[b].box)) failures.push(`${boxes[a].label} overlaps ${boxes[b].label}`);

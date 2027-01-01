@@ -352,7 +352,7 @@ test("云海覆盖退步保留 36 个原评分，新批覆盖单列，选点可�
   const afterCard = outlook.locator(".cloudsea-outlook-day").filter({
     has: page.getByRole("button", { name: "后日排行" }),
   });
-  await expect(afterCard).toContainText("有效评分 36/" + total);
+  await expect(afterCard).toContainText("留存评分 36/" + total);
   await expect(afterCard).toContainText("本次地面 " + total + "/" + total + " · 压力层收到 10/" + total + "，沿用上批");
   await expect(afterCard).toContainText(`新批可评分：晨间 10/${total} · 傍晚 26/${total}`);
   await expect(afterCard).toContainText("旧数据");
@@ -437,7 +437,7 @@ test("云海覆盖回退遇上供应商限流时冷却后自动恢复一次", as
   const afterCard = outlook.locator(".cloudsea-outlook-day").filter({
     has: page.getByRole("button", { name: "后日排行" }),
   });
-  await expect(afterCard).toContainText("有效评分 36/" + total);
+  await expect(afterCard).toContainText("留存评分 36/" + total);
   await expect(afterCard).toContainText("沿用上批");
   await expect(page.getByRole("button", { name: "冷却中", exact: true })).toBeDisabled();
   expect(ordinaryReads).toBe(1);
