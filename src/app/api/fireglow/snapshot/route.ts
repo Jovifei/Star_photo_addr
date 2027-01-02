@@ -7,7 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getShanghaiDate } from "@/data/observingSites/catalog";
 import { buildFireGlowSnapshot, FIRE_GLOW_SCORE_VERSION } from "@/lib/fireglow";
 import { countFireGlowDataSites } from "@/lib/fireglowWindowStatus";
-import { FIRE_GLOW_FRESH_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceAgeMs } from "@/lib/fireglowQuality";
+import { FIRE_GLOW_FRESH_MS, FIRE_GLOW_RENEW_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceAgeMs } from "@/lib/fireglowQuality";
 import { PROVIDER_VALIDATION_VERSION } from "@/lib/providerWeatherIntegrity";
 import type { FireGlowSnapshot } from "@/lib/fireglow";
 import {
@@ -221,7 +221,7 @@ export async function GET(request: NextRequest) {
   }
 
   const cached = cache.get(key);
-  if (cached && fireglowSnapshotAgeMs(cached.snapshot) < TTL_MS && !forceRefresh) {
+  if (cached && fireglowSnapshotAgeMs(cached.snapshot) < FIRE_GLOW_RENEW_MS && !forceRefresh) {
     return snapshotJson(cached.snapshot, {
       headers: {
         "Cache-Control": "public, max-age=0, s-maxage=300, stale-while-revalidate=600",
@@ -230,7 +230,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  if (!cached && diskCached && !forceRefresh && fireglowSnapshotAgeMs(diskCached) <= TTL_MS) {
+  if (!cached && diskCached && !forceRefresh && fireglowSnapshotAgeMs(diskCached) < FIRE_GLOW_RENEW_MS) {
     const ageMs = fireglowSnapshotAgeMs(diskCached);
     cache.set(key, { snapshot: diskCached, at: Date.now() - ageMs });
     return snapshotJson(diskCached, {

@@ -55,6 +55,8 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingRoot: process.cwd(),
+  turbopack: { root: process.cwd() },
   // Local diagnostics and deployment history are not runtime dependencies.
   outputFileTracingExcludes: { "/*": ["./reports/**/*", "./tmp/**/*"] },
   ...(process.env.STAR_BUILD_CPUS

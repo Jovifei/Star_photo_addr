@@ -7,6 +7,8 @@ import type { ForecastModel } from "./types";
 
 /** Matches the fireglow API freshness threshold; retention has separate limits. */
 export const FIRE_GLOW_FRESH_MS = 30 * 60_000;
+// Start renewing while the current data can still be shown. Expiry stays at 30 min.
+export const FIRE_GLOW_RENEW_MS = FIRE_GLOW_FRESH_MS - 3 * 60_000;
 export const FIRE_GLOW_REFRESH_COOLDOWN_MS = 60_000;
 
 export interface FireGlowSourceQuality {

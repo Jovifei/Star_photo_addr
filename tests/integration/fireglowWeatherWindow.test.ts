@@ -39,6 +39,51 @@ describe("FireGlow calendar-day weather window", () => {
     },
   );
 
+  it("warms three calendar nights at 03:00 and never fetches on cache-only reads", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-31T19:00:00Z"));
+    snapshotDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "night-cross-day-"));
+    vi.stubEnv("OBSERVING_SNAPSHOT_DIR", snapshotDirectory);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input)).searchParams;
+      const lng = p.get("longitude")!.split(",").map(Number);
+      const time: string[] = [];
+      for (let d = p.get("start_date")!; d <= p.get("end_date")!; d = addFinderDays(d, 1)) {
+        for (let h = 0; h < 24; h++) time.push(d + "T" + String(h).padStart(2, "0") + ":00");
+      }
+      const values = (v: number) => time.map(() => v);
+      return Response.json(p.get("latitude")!.split(",").map((lat, i) => ({
+        latitude: Number(lat), longitude: lng[i], elevation: 1000, timezone: "Asia/Shanghai",
+        utc_offset_seconds: 28800, hourly_units: providerUnits(),
+        hourly: { time, relative_humidity_2m: values(55), dew_point_2m: values(7),
+          precipitation_probability: values(0), weather_code: values(1), cloud_cover: values(20),
+          cloud_cover_low: values(0), cloud_cover_mid: values(15), cloud_cover_high: values(5),
+          precipitation: values(0), visibility: values(20000), wind_speed_10m: values(1),
+          wind_gusts_10m: values(2), temperature_2m: values(14) },
+      })));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { GET } = await import("@/app/api/observing/snapshot/route");
+    const read = (query: string) => GET(new NextRequest("http://localhost/api/observing/snapshot?model=best_match&" + query));
+    const warm = await read("date=2026-12-31&days=3&coverage=outlook&time=2027-01-01T03:00&refresh=1");
+    expect(warm.status).toBe(200);
+    expect((await warm.json()).stale).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(12);
+    for (const date of ["2027-01-01", "2027-01-02", "2027-01-03"]) {
+      const daily = await (await read("cache_only=1&date=" + date)).json();
+      expect(daily.date).toBe(date);
+      expect(daily.focusTime).toBeUndefined();
+      expect(Object.keys(daily.sites)).toHaveLength(282);
+      const focus = await (await read("cache_only=1&date=" + date + "&time=" + date + "T20:00")).json();
+      expect(focus.focusTime).toBe(date + "T20:00");
+      expect(Object.keys(focus.focusScores)).toHaveLength(282);
+      expect((await read("cache_only=1&date=" + date + "&time=" + date + "T21:00")).status).toBe(429);
+    }
+    vi.advanceTimersByTime(31 * 60_000);
+    expect((await (await read("cache_only=1&date=2027-01-03")).json()).stale).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(12);
+  });
+
   it.each([4, 5, 6])("carries D+%i dawn through the route and score without changing Finder's overnight window", async (forecastOffset) => {
     vi.resetModules();
     vi.useFakeTimers();
@@ -135,12 +180,26 @@ describe("FireGlow calendar-day weather window", () => {
       new URL(String(input)).searchParams.get("end_date") === date,
     )).toBe(true);
 
+    if (forecastOffset === 4) {
+      const query = "http://localhost/api/fireglow/snapshot?date=" + date + "&model=icon";
+      vi.advanceTimersByTime(26 * 60_000);
+      expect((await GET(new NextRequest(query))).headers.get("X-Fireglow-Cache")).toBe("memory");
+      vi.advanceTimersByTime(60_000);
+      const old = await (await GET(new NextRequest(query + "&cache_only=1"))).json();
+      expect(old.stale).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(fireGlowFetchCount);
+      const renewed = await (await GET(new NextRequest(query))).json();
+      expect(renewed.stale).toBe(false);
+      expect(renewed.provenance).not.toEqual(old.provenance);
+      expect(fetchMock).toHaveBeenCalledTimes(fireGlowFetchCount * 2);
+    }
+    const beforeFinder = fetchMock.mock.calls.length;
     const { fetchFinderWeatherRange } = await import("@/lib/stargazingFinderWeather");
     const finder = await fetchFinderWeatherRange([date], new AbortController().signal, true, "icon");
     const finderTimes = finder[date]!.data[FINDER_LOCATIONS[0]!.id]!.hourly!.time;
     expect(finderTimes[0]).toBe(`${date}T07:00`);
     expect(finderTimes.at(-1)).toBe(`${nextDate}T15:00`);
-    expect(fetchMock.mock.calls.slice(fireGlowFetchCount).every(([input]) =>
+    expect(fetchMock.mock.calls.slice(beforeFinder).every(([input]) =>
       new URL(String(input)).searchParams.get("end_date") === nextDate,
     )).toBe(true);
   });

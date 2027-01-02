@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { dataAgeMs } from "./forecastIntegrity";
-import { FIRE_GLOW_FRESH_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
+import { FIRE_GLOW_RENEW_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
 import {
   addFinderDays,
   FINDER_LOCATIONS,
@@ -296,7 +296,7 @@ async function cachedRawBatch(
   manual: boolean,
 ): Promise<RawBatchCache> {
   const key = createHash("sha256").update(url).digest("hex");
-  const freshMs = window === "calendar-day" ? FIRE_GLOW_FRESH_MS : RAW_TTL_MS;
+  const freshMs = window === "calendar-day" ? FIRE_GLOW_RENEW_MS : RAW_TTL_MS;
   const memory = rawBatchCache.get(key);
   // A click bypasses ordinary hits. Its four-day response is shared by
   // concurrent clients and the other dates during the same cooldown.
@@ -498,7 +498,7 @@ export async function fetchFinderWeatherRange(
       !forceRefresh &&
       cached &&
       Date.now() - cached.savedAt < CACHE_TTL_MS &&
-      (window !== "calendar-day" || fireGlowSourceTimeAgeMs(cached.response.sourceFetchedAt) < FIRE_GLOW_FRESH_MS)
+      (window !== "calendar-day" || fireGlowSourceTimeAgeMs(cached.response.sourceFetchedAt) < FIRE_GLOW_RENEW_MS)
     ) {
       responses[date] = cached.response;
     } else {

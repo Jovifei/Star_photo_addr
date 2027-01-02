@@ -188,3 +188,20 @@ export function observingContext(now = new Date()) {
   }
   return { date, calendarDate, time: `${calendarDate}T${values.hour}:00` };
 }
+
+// Queue short, local reservations only. Provider and storage limits stay terminal.
+export function cloudBudgetWait(response, attempt, now = Date.now()) {
+  if (attempt >= 2 || ![200, 429].includes(response.status) ||
+      response.headers.get("X-Weather-Limit-Source") !== "local-budget" ||
+      response.headers.has("X-Weather-Limit")) return 0;
+  const ms = retryAfterDelay(response.headers.get("Retry-After"), now);
+  return ms > 0 && ms <= 60_000 ? ms : 0;
+}
+
+export function cloudTargets(day, count) {
+  return (count === 3 ? [1, 2, 0] : [0]).map(offset => {
+    const d = new Date(day + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + offset);
+    return d.toISOString().slice(0, 10);
+  });
+}

@@ -13,7 +13,7 @@ afterAll(() => {
   for (const child of activeChildren) child.kill();
 });
 
-async function exerciseWorker(directory: string, behavior: "ok" | "limited" | "retry" | "stale" | "hang" | "wrongmodel" | "wrongdate" | "missing" | "expired" | "catalog-mismatch", workerModel = "best_match", workerRevision = "abcdef123456", injectedProduct?: "observing" | "fireglow" | "cloudsea", injectedTimeout = false) {
+async function exerciseWorker(directory: string, behavior: "ok" | "budget" | "limited" | "retry" | "stale" | "hang" | "wrongmodel" | "wrongdate" | "missing" | "expired" | "catalog-mismatch", workerModel = "best_match", workerRevision = "abcdef123456", injectedProduct?: "observing" | "fireglow" | "cloudsea", injectedTimeout = false) {
   const requests: string[] = [];
   const sourceFetchedAt = new Date().toISOString();
   let pending: ServerResponse | undefined;
@@ -47,17 +47,27 @@ async function exerciseWorker(directory: string, behavior: "ok" | "limited" | "r
       return;
     }
     const cloudsea = url.pathname.includes("cloudsea");
+    if (cloudsea && behavior === "budget" && requests.filter(r => r.includes("/cloudsea/")).length === 1) {
+      res.writeHead(429, { "Retry-After": "1", "X-Weather-Limit-Source": "local-budget" });
+      res.end(JSON.stringify({ error: "wait" }));
+      return;
+    }
+    const partialPressure = cloudsea && behavior === "budget";
     const id = cloudsea ? "cs-longwangshan" : "finder-074-location";
     const model = url.searchParams.get("model");
     const badBestMatch = workerModel === "icon" && model === "best_match";
     const responseModel = badBestMatch && behavior === "wrongmodel" ? "icon" : model;
     const responseDate = badBestMatch && behavior === "wrongdate" ? "2020-01-01" : url.searchParams.get("date");
-    res.setHeader(cloudsea ? "X-Cloudsea-Cache" : "X-Fireglow-Cache", "fresh");
+    res.setHeader(cloudsea ? "X-Cloudsea-Cache" : "X-Fireglow-Cache", partialPressure ? "degraded" : "fresh");
     if (behavior === "retry") res.setHeader("retry-after", "28800");
     res.end(JSON.stringify({
       date: responseDate, model: responseModel, generatedAt: "2026-11-28T00:05:00Z",
       stale: behavior === "stale", sites: { [id]: {} },
-      provenance: { version: 1, sourcesBySite: badBestMatch && behavior === "missing" ? {} : { [id]: [{ provider: "Open-Meteo", dataset: "surface", model: responseModel, sourceFetchedAt: badBestMatch && behavior === "expired" ? new Date(Date.now() - 31 * 60_000).toISOString() : sourceFetchedAt, providerRunAt: null }] } },
+      ...(partialPressure ? { refreshError: "partial pressure", surface: { availableSites: 54 },
+        pressure: { receivedSites: 53, receiptCountsVerified: true, partialSites: 11 }, inputFailures: { pressure: { "cs-test-1": "unknown" } } } : {}),
+      provenance: { version: 1, sourcesBySite: behavior === "budget" && cloudsea
+        ? { [id]: ["surface", "pressure"].map(dataset => ({ provider: "Open-Meteo", dataset, model, sourceFetchedAt })) }
+        : badBestMatch && behavior === "missing" ? {} : { [id]: [{ provider: "Open-Meteo", dataset: "surface", model: responseModel, sourceFetchedAt: badBestMatch && behavior === "expired" ? new Date(Date.now() - 31 * 60_000).toISOString() : sourceFetchedAt, providerRunAt: null }] } },
     }));
   });
   const port = await listenLoopback(server);
@@ -81,6 +91,7 @@ async function exerciseWorker(directory: string, behavior: "ok" | "limited" | "r
   const child = spawn(process.execPath, ["scripts/observing-snapshot-worker.mjs"], {
     cwd: process.cwd(),
     env: { ...process.env, SNAPSHOT_BASE_URL: `http://127.0.0.1:${port}`, OBSERVING_SNAPSHOT_DIR: directory, SNAPSHOT_MODEL: workerModel, NEXT_PUBLIC_BUILD_REVISION: workerRevision,
+      SNAPSHOT_CLOUDSEA_DAYS: behavior === "budget" ? "3" : "1",
       ...(injectedProduct ? { TEST_FAIL_PRODUCT: injectedProduct, TEST_TIMEOUT: injectedTimeout ? "1" : "", NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --require="${injection.replaceAll("\\", "/")}"` } : {}) },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -150,6 +161,17 @@ describe("natural worker receipts", () => {
     expect(first.requests.filter((request) => request.includes("cloudsea"))).toHaveLength(1);
     expect(first.requests.filter((request) => request.includes("fireglow"))).toHaveLength(3);
     expect(first.requests.filter((request) => request.includes("cloudsea"))[0]).not.toContain("refresh=");
+  });
+
+  it("queues only local waits, then completes both outlook dates before today", async () => {
+    const result = await exerciseWorker(join(root, "budget"), "budget");
+    const requests = result.requests.filter(s => s.includes("/cloudsea/")).map(s => new URL(s, "http://localhost").searchParams);
+    expect(requests).toHaveLength(4);
+    const current = requests[0].get("batch_day")!;
+    const offsets = requests.map(q => (Date.parse(q.get("date")!) - Date.parse(current)) / 86400000);
+    expect(offsets).toEqual([1, 1, 2, 0]);
+    expect(result.entries.find(r => r.event === "budget-wait")).toMatchObject({ waitMs: 1000, limitSource: "local-budget" });
+    expect(result.entries.at(-1)).toMatchObject({ event: "end", rateLimited: false });
   });
 
   it.each(["limited", "retry", "stale"] as const)("stops later requests when a provider is %s", async (behavior) => {

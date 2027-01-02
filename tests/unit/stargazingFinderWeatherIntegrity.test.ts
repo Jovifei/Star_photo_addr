@@ -110,7 +110,7 @@ describe("finder weather batch integrity", () => {
     expect(failed.sourceFetchedAt).toBe(refreshed.sourceFetchedAt);
   });
 
-  it("refreshes fireglow raw sources at the 30-minute scoring boundary and marks failed refreshes stale", async () => {
+  it("renews fireglow raw sources at 27 minutes before the 30-minute scoring boundary and marks failed refreshes stale", async () => {
     vi.resetModules();
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
@@ -121,11 +121,11 @@ describe("finder weather batch integrity", () => {
     const first = await fetchFireGlowWeather(date, new AbortController().signal, false, "best_match");
     const calls = fetchMock.mock.calls.length;
     expect(calls).toBe(Math.ceil(FINDER_LOCATIONS.length / 24));
-    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    await vi.advanceTimersByTimeAsync(27 * 60_000 - 1);
     const reused = await fetchFireGlowWeather(date, new AbortController().signal, false, "best_match");
     expect(reused.sourceFetchedAt).toBe(first.sourceFetchedAt);
     expect(fetchMock).toHaveBeenCalledTimes(calls);
-    await vi.advanceTimersByTimeAsync(60_001);
+    await vi.advanceTimersByTimeAsync(1);
     const refreshed = await fetchFireGlowWeather(date, new AbortController().signal, false, "best_match");
     expect(fetchMock).toHaveBeenCalledTimes(calls * 2);
     expect(refreshed.sourceFetchedAt).not.toBe(first.sourceFetchedAt);
