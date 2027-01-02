@@ -163,7 +163,7 @@ describe("finder weather batch integrity", () => {
   it("reuses covered raw batches across dates, persists fetch time over restart, and rejects expired disk data", async () => {
     vi.resetModules();
     vi.useFakeTimers();
-    // Keep the full 7.5-hour cache lifecycle before Shanghai midnight so the
+    // Keep the cache lifecycle before Shanghai midnight so the
     // next request does not silently require an additional raw-forecast day.
     vi.setSystemTime(new Date("2026-10-01T00:00:00.000Z"));
     rawTestDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "finder-raw-test-"));
@@ -192,7 +192,7 @@ describe("finder weather batch integrity", () => {
     expect(simultaneous[addFinderDays(date, 1)]!.sourceFetchedAt).toBe(original.sourceFetchedAt);
     expect(fetchMock).toHaveBeenCalledTimes(Math.ceil(FINDER_LOCATIONS.length / 24));
     const calls = fetchMock.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    await vi.advanceTimersByTimeAsync(26 * 60_000);
     const next = addFinderDays(date, 1);
     const reused = (await fetchFinderWeatherRange([next], new AbortController().signal, true, "icon"))[next]!;
     expect(fetchMock).toHaveBeenCalledTimes(calls);
@@ -204,12 +204,19 @@ describe("finder weather batch integrity", () => {
     const diskReused = (await restarted.fetchFinderWeatherRange([next], new AbortController().signal, true, "icon"))[next]!;
     expect(fetchMock).toHaveBeenCalledTimes(calls);
     expect(diskReused.sourceFetchedAt).toBe(original.sourceFetchedAt);
-    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    // Saving the derived response at minute 26 must not extend the raw batch.
+    await vi.advanceTimersByTimeAsync(60_000);
+    const renewed = (await restarted.fetchFinderWeatherRange([next], new AbortController().signal, false, "icon"))[next]!;
+    expect(fetchMock).toHaveBeenCalledTimes(2 * calls);
+    expect(renewed.sourceFetchedAt).not.toBe(original.sourceFetchedAt);
+    await vi.advanceTimersByTimeAsync(62 * 60_000);
     vi.resetModules();
     const expiredRestart = await import("@/lib/stargazingFinderWeather");
+    // A transport timeout should only retry that batch, even with an old disk fallback.
+    fetchMock.mockRejectedValueOnce(new TypeError("fetch failed"));
     const refreshed = (await expiredRestart.fetchFinderWeatherRange([date], new AbortController().signal, true, "icon"))[date]!;
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
-    expect(refreshed.sourceFetchedAt).not.toBe(original.sourceFetchedAt);
+    expect(fetchMock).toHaveBeenCalledTimes(3 * calls + 1);
+    expect(refreshed.sourceFetchedAt).not.toBe(renewed.sourceFetchedAt);
     await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
     fetchMock.mockImplementation(async () => Response.json({ reason: "Daily API request limit exceeded" }, { status: 429 }));
     vi.resetModules();
