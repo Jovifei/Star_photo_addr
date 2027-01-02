@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import { dataAgeMs } from "./forecastIntegrity";
-import { FIRE_GLOW_FRESH_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
+import { FIRE_GLOW_RENEW_MS, FIRE_GLOW_REFRESH_COOLDOWN_MS, fireGlowSourceTimeAgeMs } from "./fireglowQuality";
 import {
   addFinderDays,
   FINDER_LOCATIONS,
@@ -262,7 +262,11 @@ export function buildFinderWeatherUrl(
   return `${OPEN_METEO_FORECAST_URL}?${params.toString()}`;
 }
 
-const RAW_TTL_MS = 3 * 60 * 60_000;
+// The two products share one raw forecast. Neither may reset its age on reuse.
+const RAW_TTL_MS = FIRE_GLOW_RENEW_MS;
+function rawAgeMs(window: FinderForecastWindow, stamp: string | undefined) {
+  return window === "calendar-day" ? fireGlowSourceTimeAgeMs(stamp) : dataAgeMs(stamp);
+}
 interface RawBatchCache { fetchedAt: string; forecasts: RawForecast[]; stale?: boolean; manual?: true; }
 const rawBatchCache = new Map<string, RawBatchCache>();
 const rawBatchInFlight = new Map<string, Promise<RawBatchCache>>();
@@ -277,7 +281,7 @@ function validRawCache(
 ): value is RawBatchCache {
   try {
     const candidate = value as RawBatchCache;
-    const age = window === "calendar-day" ? fireGlowSourceTimeAgeMs(candidate?.fetchedAt) : dataAgeMs(candidate?.fetchedAt);
+    const age = rawAgeMs(window, candidate?.fetchedAt);
     if (!candidate || age >= maxAgeMs || !Array.isArray(candidate.forecasts) || candidate.forecasts.length !== locations.length) return false;
     candidate.forecasts.forEach((forecast, index) => {
       validateFinderRawForecast(forecast);
@@ -294,14 +298,14 @@ async function cachedRawBatch(
   dates: string[],
   window: FinderForecastWindow,
   manual: boolean,
+  attempt: number,
 ): Promise<RawBatchCache> {
   const key = createHash("sha256").update(url).digest("hex");
-  const freshMs = window === "calendar-day" ? FIRE_GLOW_FRESH_MS : RAW_TTL_MS;
   const memory = rawBatchCache.get(key);
   // A click bypasses ordinary hits. Its four-day response is shared by
   // concurrent clients and the other dates during the same cooldown.
   function reusable(value: unknown): value is RawBatchCache {
-    return validRawCache(value, locations, dates, window, manual ? FIRE_GLOW_REFRESH_COOLDOWN_MS : freshMs) &&
+    return validRawCache(value, locations, dates, window, manual ? FIRE_GLOW_REFRESH_COOLDOWN_MS : RAW_TTL_MS) &&
       (!manual || value.manual === true);
   }
   if (reusable(memory)) return memory;
@@ -344,6 +348,10 @@ async function cachedRawBatch(
     }
     return entry;
   })().catch((error: unknown) => {
+    // Let requestBatch use its one existing retry before falling back to stale data.
+    // HTTP failures, provider cooldown and local quota errors retain their own policy.
+    if (window === "observing-night" && attempt === 0 &&
+        (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))) throw error;
     if (manual && error instanceof OpenMeteoRateLimitError) throw error;
     if (fallback && validRawCache(fallback, locations, dates, window, 6 * 60 * 60_000)) {
       return { ...fallback, stale: true };
@@ -374,7 +382,7 @@ async function requestBatch(
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const raw = await cachedRawBatch(url, locations, coverageDates, window, manual);
+      const raw = await cachedRawBatch(url, locations, coverageDates, window, manual, attempt);
       const forecasts = raw.forecasts;
       if (forecasts.length !== locations.length) throw new Error("Open-Meteo 返回的地点数量与请求不匹配");
       forecasts.forEach(validateFinderRawForecast);
@@ -498,7 +506,7 @@ export async function fetchFinderWeatherRange(
       !forceRefresh &&
       cached &&
       Date.now() - cached.savedAt < CACHE_TTL_MS &&
-      (window !== "calendar-day" || fireGlowSourceTimeAgeMs(cached.response.sourceFetchedAt) < FIRE_GLOW_FRESH_MS)
+      rawAgeMs(window, cached.response.sourceFetchedAt) < RAW_TTL_MS
     ) {
       responses[date] = cached.response;
     } else {

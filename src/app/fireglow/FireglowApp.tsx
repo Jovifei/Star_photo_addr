@@ -20,7 +20,7 @@ import NavTabs from "@/components/NavTabs";
 import { GalleryButton } from "@/components/ForecastGallery";
 import type { ObservingSite } from "@/lib/types";
 import type { FireGlowProbabilityLevel, FireGlowSnapshot, FireGlowWindowScore } from "@/lib/fireglow";
-import { FIRE_GLOW_FRESH_MS, fireGlowBatchDegraded, fireGlowSiteQuality, fireGlowSourceTimeAgeMs } from "@/lib/fireglowQuality";
+import { FIRE_GLOW_FRESH_MS, FIRE_GLOW_RENEW_MS, fireGlowSourceAgeMs, fireGlowBatchDegraded, fireGlowSiteQuality, fireGlowSourceTimeAgeMs } from "@/lib/fireglowQuality";
 import { countFireGlowDataSites, fireGlowWindowLabel, fireGlowWindowStatus, hasFireGlowWindowData } from "@/lib/fireglowWindowStatus";
 import { markerLevelFor } from "@/lib/markerStatus";
 import { filterByScoreThreshold } from "@/lib/scoreThreshold";
@@ -288,8 +288,9 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     }
   };
 
+  const renewAfter = useRef(0);
   const load = useCallback(
-    (dates: string[], { force = false }: { force?: boolean } = {}) => {
+    (dates: string[], { force = false, renewFor }: { force?: boolean; renewFor?: string } = {}) => {
       const token = loadTokenRef.current + 1;
       loadTokenRef.current = token;
       controllerRef.current?.abort();
@@ -297,10 +298,10 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
       controllerRef.current = controller;
       queueMicrotask(() => {
         if (controller.signal.aborted || loadTokenRef.current !== token) return;
-        setRequestKey(dates.join("|"));
-        setStatus("loading");
+        setRequestKey(renewFor ?? dates.join("|"));
+        if (!renewFor) setStatus("loading");
         setError("");
-        setDateErrors((current) => {
+        if (!renewFor) setDateErrors((current) => {
           const next = { ...current };
           dates.forEach((date) => delete next[date]);
           return next;
@@ -329,6 +330,11 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
               const payload = await response.json().catch(() => null);
               const retryAfter = response.headers.get("Retry-After");
               const label = weatherLimitLabel(response.headers);
+              if (retryAfter && !controller.signal.aborted) {
+                const deadline = Number.isFinite(Number(retryAfter))
+                  ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+                if (Number.isFinite(deadline)) renewAfter.current = Math.max(renewAfter.current, deadline);
+              }
               const cooldown = response.status === 429 || retryAfter !== null || response.headers.has("X-Weather-Limit")
                 ? new TopicCooldownError(label ?? payload?.error ?? "天气供应商冷却中，请稍后重试", retryAfter) : null;
               try {
@@ -354,6 +360,10 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
               results.forEach((result, index) => {
                 const date = dates[index];
                 if (!date) return;
+                if (renewFor && (result.status === "rejected" || result.value.stale)) {
+                  // Display the transport error separately; source expiry still withdraws old scores.
+                  return;
+                }
                 if (result.status === "fulfilled") {
                   delete next[date];
                 } else {
@@ -368,6 +378,8 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
               const next = { ...current };
               results.forEach((result, index) => {
                 const date = dates[index];
+                if (renewFor && next[date] && (result.status === "rejected" || result.value.stale) &&
+                    fireGlowSourceAgeMs(next[date]?.provenance) < FIRE_GLOW_FRESH_MS) return;
                 if (result.status === "fulfilled") next[date] = result.value;
                 else if (next[date]) next[date] = {
                   ...next[date]!, stale: true,
@@ -404,7 +416,7 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
   useEffect(() => {
     if (manual) return;
     const controller = new AbortController();
-    // Background summary reads are cache-only. Only the existing date/range controls can initiate a forecast read.
+    // Initial background summaries must not start another forecast batch.
     void Promise.all(outlookDates.map(async (date) => {
       let snapshot: FireGlowSnapshot | null = null;
       try {
@@ -445,6 +457,22 @@ export default function FireglowApp({ initialSearch, initialDate, initialDirecto
     document.addEventListener("visibilitychange", tick);
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", tick); };
   }, [cachedOutlook, rawSnapshots]);
+
+  // A visible hosted page renews the shared four-day input before expiry.
+  // Never turn an idle tab, empty cache or manual GFS session into a polling job.
+  useEffect(() => {
+    if (manual || !qualityNow || document.hidden || status === "loading" ||
+        qualityNow < renewAfter.current || requestKey !== activeDates.join("|")) return;
+    const dates = [...new Set([...activeDates, ...outlookDates])];
+    const due = dates.some(date => {
+      const current = rawSnapshots[date]?.model === model ? rawSnapshots[date] : cachedOutlook[model + "|" + date];
+      const age = fireGlowSourceAgeMs(current?.provenance, qualityNow);
+      return Number.isFinite(age) && age >= FIRE_GLOW_RENEW_MS;
+    });
+    if (!due) return;
+    renewAfter.current = qualityNow + 3 * 60_000;
+    load(dates, { renewFor: requestKey });
+  }, [activeDates, cachedOutlook, load, manual, model, outlookDates, qualityNow, rawSnapshots, requestKey, status]);
 
   const ranked = useMemo<RankedSite[]>(() => {
     if (!directory || !activeDates.some((date) => snapshots[date])) return [];

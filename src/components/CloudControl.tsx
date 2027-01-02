@@ -341,6 +341,10 @@ export default function CloudControl() {
           </p>
         </div>
 
+        {cloudState.overlayMode === "satellite-cloud" && (
+          <a href={state.selectedLocation?.id?.startsWith("finder-") ? "/satellite?site=" + encodeURIComponent(state.selectedLocation.id) : "/satellite"} style={{ color: "inherit", textDecoration: "underline" }}>卫星云层趋势 · 未来 3 小时</a>
+        )}
+
         {cloudState.overlayMode === "forecast-cloud" && (
           <div className="cloud-field">
             <label>预报模型</label>

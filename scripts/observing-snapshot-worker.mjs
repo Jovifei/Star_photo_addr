@@ -1,6 +1,7 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import {
-  appendWorkerReceipt, cacheStatus, observingContext, resolveSnapshotModel,
+  appendWorkerReceipt, cacheStatus, cloudBudgetWait, cloudTargets, observingContext, resolveSnapshotModel,
   retryAfterDelay, snapshotHealth, topicPayloadHealthy, topicReceipt,
 } from "./observing-snapshot-worker-utils.mjs";
 
@@ -27,7 +28,9 @@ const requestTimeoutMs = boundedNumber(
   5 * 60_000,
 );
 const daysValue = Number(process.env.SNAPSHOT_DAYS);
-const days = [1, 3, 5, 7].includes(daysValue) ? daysValue : 1;
+const days = [1, 3, 5, 7].includes(daysValue) ? daysValue : 3;
+// Extra GFS pressure dates are opt-in because each date consumes a full reservation.
+const cloudDays = process.env.SNAPSHOT_CLOUDSEA_DAYS === "3" ? 3 : 1;
 const model = resolveSnapshotModel(process.env.SNAPSHOT_MODEL);
 
 let stopped = false;
@@ -103,6 +106,7 @@ async function refresh(runId, buildRevision) {
   const params = new URLSearchParams({
     date,
     days: String(days),
+    coverage: "outlook",
     model,
     time,
     refresh: "1",
@@ -129,7 +133,7 @@ async function refresh(runId, buildRevision) {
     const health = snapshotHealth(payload, model, date);
     const identityMatches = payload?.model === model && payload?.date === date;
     record({
-      runId, buildRevision, event: "product", product: "observing", requestedDate: date, requestedModel: model,
+      runId, buildRevision, event: "product", product: "observing", requestedDate: date, requestedModel: model, requestedDays: days,
       httpStatus: response.status, cacheStatus: cacheStatus(response.headers.get("X-Observation-Cache")),
       sourceFetchedAt: identityMatches && typeof payload?.sourceFetchedAt === "string"
         && /(?:Z|[+-]\d{2}:\d{2})$/.test(payload.sourceFetchedAt)
@@ -218,33 +222,59 @@ async function prewarmFireglow(runId, buildRevision, catalog) {
   }
 }
 
-async function prewarmTopic(runId, buildRevision, catalog, product, date, targetModel) {
+async function prewarmTopic(runId, buildRevision, catalog, product, date, targetModel, batchDay) {
   const skipped = topicSkipReason();
   if (skipped) {
     record({ runId, buildRevision, event: "product", ...topicReceipt(product, date, targetModel, null, null, catalog?.[product]), skipped });
     return;
   }
   const params = new URLSearchParams({ date, model: targetModel });
+  if (batchDay) params.set("batch_day", batchDay);
   activeController = new AbortController();
-  const timeout = setTimeout(() => activeController?.abort(), requestTimeoutMs);
+  const { signal } = activeController;
   try {
-    const response = await fetch(`${baseUrl}/api/${product}/snapshot?${params}`, {
-      signal: activeController.signal,
-      cache: "no-store",
-      headers: { Accept: "application/json", "User-Agent": "star-weather-snapshot-worker/0.3.1" },
-    });
-    const payload = await response.json().catch(() => null);
-    providerRetryUntil = Math.max(providerRetryUntil, Date.now() + retryAfterDelay(response.headers.get("Retry-After")));
+    let response, payload;
+    for (let attempt = 0; ; attempt++) {
+      if (batchDay && observingContext().calendarDate !== batchDay) {
+        record({ runId, buildRevision, event: "product", ...topicReceipt(product, date, targetModel, null, null, catalog?.[product]), skipped: "day-changed" });
+        return;
+      }
+      response = await fetch(`${baseUrl}/api/${product}/snapshot?${params}`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]),
+        cache: "no-store",
+        headers: { Accept: "application/json", "User-Agent": "star-weather-snapshot-worker/0.3.1" },
+      });
+      payload = await response.json().catch(() => null);
+      const waitMs = batchDay ? cloudBudgetWait(response, attempt) : 0;
+      if (!waitMs) break;
+      record({ runId, buildRevision, event: "budget-wait", product, requestedDate: date, waitMs, attempt: attempt + 1, httpStatus: response.status, limitSource: "local-budget" });
+      await sleep(waitMs, undefined, { signal });
+    }
+    const retryMs = retryAfterDelay(response.headers.get("Retry-After"));
+    providerRetryUntil = Math.max(providerRetryUntil, Date.now() + retryMs);
     if (response.status === 429) lastErrorWasRateLimit = true;
-    record({ runId, buildRevision, event: "product", ...topicReceipt(product, date, targetModel, response, payload, catalog?.[product]) });
-    if (!response.ok || !topicPayloadHealthy(payload, date, targetModel, product)) lastRefreshWasStale = true;
+    const source = response.headers.get("X-Weather-Limit-Source");
+    const limitSource = ["local-budget", "local-storage", "local-queue", "provider-cooldown", "upstream-429"].includes(source) ? source : null;
+    const pressureFull17 = product === "cloudsea" && Number.isInteger(payload?.pressureFull17?.completeSites)
+      ? payload.pressureFull17.completeSites : null;
+    record({ runId, buildRevision, event: "product", ...topicReceipt(product, date, targetModel, response, payload, catalog?.[product]), retryMs, limitSource, pressureFull17 });
+    // A valid, freshly delivered GFS batch can still have invalid pressure cells.
+    // Keep that warning in the response. It must not cancel independent dates.
+    const partialPressure = product === "cloudsea" && response.ok && !retryMs && !source &&
+      !response.headers.has("X-Weather-Limit") && !payload?.coverageFallback &&
+      ["degraded", "degraded-disk"].includes(response.headers.get("X-Cloudsea-Cache")) &&
+      payload?.surface?.availableSites === 54 && payload?.pressure?.receivedSites > 0 &&
+      payload.pressure.receiptCountsVerified === true &&
+      (payload.pressure.partialSites > 0 || payload.pressure.receivedSites < 54) &&
+      Object.values(payload.inputFailures?.pressure ?? {}).every(code => code === "unknown") &&
+      topicPayloadHealthy({ ...payload, refreshError: undefined }, date, targetModel, product);
+    if (!partialPressure && (!response.ok || !topicPayloadHealthy(payload, date, targetModel, product))) lastRefreshWasStale = true;
     console.log(`[snapshot-worker] ${product} ${date} ${targetModel} HTTP ${response.status}`);
   } catch (error) {
     lastRefreshWasStale = true;
     record({ runId, buildRevision, event: "product", ...topicReceipt(product, date, targetModel, null, null, catalog?.[product]), error: "request-failed" });
     console.error(`[snapshot-worker] ${product} ${date} failed: ${errorLabel(error, lastErrorWasRateLimit)}`);
   } finally {
-    clearTimeout(timeout);
     activeController = null;
   }
 }
@@ -261,7 +291,9 @@ async function runLoop() {
   if (!stopped && !lastErrorWasRateLimit && !lastRefreshWasStale) {
     await prewarmFireglow(runId, buildRevision, catalog);
     if (model !== "best_match") await prewarmTopic(runId, buildRevision, catalog, "fireglow", calendarDate, "best_match");
-    await prewarmTopic(runId, buildRevision, catalog, "cloudsea", calendarDate, "gfs");
+    for (const date of cloudTargets(calendarDate, cloudDays)) {
+      await prewarmTopic(runId, buildRevision, catalog, "cloudsea", date, "gfs", calendarDate);
+    }
   } else {
     for (const [product, targetModel] of [["fireglow", "best_match"], ["cloudsea", "gfs"]]) {
       record({ runId, buildRevision, event: "product", ...topicReceipt(product, calendarDate, targetModel, null, null, catalog?.[product]), skipped: "observing-unavailable-or-stopped" });

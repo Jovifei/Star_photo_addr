@@ -299,7 +299,7 @@ test("7 天候选日期切换在桌面可点击，平板切换到地图优先工
     }
 
     const finalNight = buttons.last();
-    await finalNight.scrollIntoViewIfNeeded();
+    // Let the click re-resolve the tab if hydration replaces it during scrolling.
     await finalNight.click();
     await expect(finalNight).toHaveAttribute("aria-selected", "true");
     const noOverflow = await page.evaluate(

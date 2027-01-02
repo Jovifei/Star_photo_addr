@@ -11,7 +11,9 @@ const helperSource = readFileSync(
   new URL("../../scripts/observing-snapshot-worker-utils.mjs", import.meta.url),
   "utf8",
 );
-const { snapshotHealth, retryAfterDelay, observingContext, resolveSnapshotModel, topicReceipt, topicPayloadHealthy, appendWorkerReceipt } = (await import("../../scripts/observing-snapshot-worker-utils.mjs")) as {
+const { cloudBudgetWait, cloudTargets, snapshotHealth, retryAfterDelay, observingContext, resolveSnapshotModel, topicReceipt, topicPayloadHealthy, appendWorkerReceipt } = (await import("../../scripts/observing-snapshot-worker-utils.mjs")) as {
+  cloudBudgetWait: (response: Response, attempt: number) => number;
+  cloudTargets: (day: string, count: number) => string[];
   observingContext: (now: Date) => { date: string; calendarDate: string; time: string };
   retryAfterDelay: (value: string | null, now?: number) => number;
   snapshotHealth: (payload: unknown, model?: string, date?: string, now?: number) => { stale: boolean; logLabel: string; shouldPrewarm: boolean };
@@ -26,6 +28,18 @@ const { snapshotHealth, retryAfterDelay, observingContext, resolveSnapshotModel,
 };
 
 describe("observing snapshot worker stale contract", () => {
+  it("limits queue retries to the local minute window and preserves upstream cooldown", () => {
+    const response = (source: string, delay: string, extra = {}) => new Response(null, { status: 429,
+      headers: { "X-Weather-Limit-Source": source, "Retry-After": delay, ...extra } });
+    expect(cloudBudgetWait(response("local-budget", "56"), 0)).toBe(56000);
+    expect(cloudBudgetWait(response("local-budget", "55"), 1)).toBe(55000);
+    expect(cloudBudgetWait(response("local-budget", "56"), 2)).toBe(0);
+    expect(cloudBudgetWait(response("local-budget", "61"), 0)).toBe(0);
+    expect(cloudBudgetWait(response("upstream-429", "3"), 0)).toBe(0);
+    expect(cloudBudgetWait(response("local-budget", "3", {"X-Weather-Limit":"daily"}), 0)).toBe(0);
+    expect(cloudTargets("2026-12-31", 3)).toEqual(["2027-01-01", "2027-01-02", "2026-12-31"]);
+  });
+
   it("respects provider seconds and HTTP dates beyond two hours", () => {
     const now = Date.parse("2026-09-30T12:00:00Z");
     expect(retryAfterDelay("28800", now)).toBe(8 * 3600_000);

@@ -90,7 +90,9 @@ for (const topic of [
       Object.assign(window, { __originalHistoryMethod: history.replaceState, __originalReplaceState: history.replaceState.bind(history), __sameRouteSentinel: false });
     });
     await page.route("**/api/**", route => route.fulfill({ status: 502, json: { error: "fixture: no supplier request" } }));
-    const before = `${topic.path}?contextVersion=2&model=gfs&phase=morning`;
+    // Start at the normalized URL so the initial date publication cannot race the new query.
+    const night = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const before = `${topic.path}?contextVersion=2&phase=morning&night=${night}&model=gfs&forecastTime=${night}T05%3A00`;
     const after = `${topic.path}?contextVersion=2&model=icon&phase=evening`;
     await page.goto(before);
     // Native history writes exercise Next routing only after client takeover and initial URL publication.
@@ -102,8 +104,10 @@ for (const topic of [
     await page.evaluate(() => { (window as unknown as { __sameRouteSentinel: boolean }).__sameRouteSentinel = true; });
     const group = page.getByRole("group", { name: topic.group });
     await expect(group.getByRole("button", { name: topic.before })).toHaveAttribute("aria-pressed", "true");
-    await page.evaluate(url => history.replaceState(null, "", url), after);
     const link = page.getByRole("navigation", { name: "页面导航" }).getByRole("link", { name: new RegExp(`^${topic.nav}`) });
+    await expect(link).toHaveAttribute("href", /model=gfs/);
+    await expect(link).toHaveAttribute("href", /forecastTime=/);
+    await page.evaluate(url => history.replaceState(null, "", url), after);
     await expect(link).toHaveAttribute("href", /model=icon/);
     await page.evaluate(url => {
       (window as unknown as { __originalReplaceState: typeof history.replaceState }).__originalReplaceState(null, "", url);

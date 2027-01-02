@@ -13,7 +13,14 @@ interface ChangelogModalProps {
 
 const VERSIONS = [
   {
-    version: APP_VERSION_LABEL, date: "2026-11-22", tag: "地图图层重试", current: true,
+    version: APP_VERSION_LABEL, date: "2027-01-02", tag: "卫星云层趋势", current: true,
+    highlights: [
+      { icon: CloudSun, title: "华东 22 个地点的卫星趋势试验", desc: "在云图实况中查看向日葵 9 号连续观测和未来三小时推算。缺资料时仍可查看常规天气。" },
+      { icon: Layers, title: "云海、火烧云与夜间预报", desc: "短时预算冲突排队处理。火烧云前台提前续取，夜间多日数据按时刻分别缓存。" },
+    ],
+  },
+  {
+    version: "v1.0.35", date: "2026-11-22", tag: "地图图层重试", current: false,
     highlights: [
       { icon: Layers, title: "地图加载成功后再清除提示", desc: "地图重试时保留加载失败提示，替换瓦片成功加载后才清除。原有天气仍可查看。" },
     ],

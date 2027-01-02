@@ -547,7 +547,7 @@ export default function CloudTimeline({ hidden = false, initiallySelected = fals
             <span><b>暗夜窗口</b>{nightSummary?.windowLabel ?? nightPending}</span>
           </div>}
 
-           {isSatelliteMode ? <div className="cloud-observation-note">当前为卫星观测时间轴；切换到“云量预报”后查看未来 72 小时逐小时矩阵。</div> : isNightLightsMode ? <div className="cloud-observation-note">当前为 VIIRS 2023 光污染静态参考图层；它没有逐小时时间域，不参与天气评分。</div> : <HourlyForecastMatrix nightKey={displayNight} hours={matrixHours} selectedTime={selectedMatrixTime} selectedEpoch={cloudState.activeForecastEpoch} onSelectTime={selectMatrixTime} loading={state.cloudGridLoading} />}
+           {isSatelliteMode ? <div className="cloud-observation-note">当前为卫星观测时间轴。<a href={state.selectedLocation?.id?.startsWith("finder-") ? "/satellite?site=" + encodeURIComponent(state.selectedLocation.id) : "/satellite"} style={{ color: "inherit", textDecoration: "underline" }}>查看未来 3 小时云层趋势</a></div> : isNightLightsMode ? <div className="cloud-observation-note">当前为 VIIRS 2023 光污染静态参考图层；它没有逐小时时间域，不参与天气评分。</div> : <HourlyForecastMatrix nightKey={displayNight} hours={matrixHours} selectedTime={selectedMatrixTime} selectedEpoch={cloudState.activeForecastEpoch} onSelectTime={selectMatrixTime} loading={state.cloudGridLoading} />}
           {state.cloudGridLoading && <div className="cloud-timeline-loading" role="status">正在采样云图数据…</div>}
         </div>
       )}

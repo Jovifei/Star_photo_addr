@@ -123,6 +123,15 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  // Early morning belongs to yesterday's observing night. Also cover calendar +2.
+  const today = getShanghaiDate();
+  const outlook = params.get("coverage") === "outlook" && params.get("refresh") === "1" &&
+    (date === today || date === addFinderDays(today, -1));
+  const outlookDates = outlook ? [0, 1, 2].map(offset => addFinderDays(today, offset)) : [];
+  const inputDates = [...new Set([...dates, ...outlookDates])].sort();
+  if (outlook && !isFinderRangeAllowedForModel(inputDates, model)) {
+    return jsonError("当前模型不能覆盖明后两夜", 400);
+  }
   const focusTimeRaw = params.get("time");
   if (
     params.has("time") &&
@@ -132,6 +141,7 @@ export async function GET(request: NextRequest) {
   }
   const focusTime = focusTimeRaw ?? undefined;
   const key = observationSnapshotKey(date, days, model, focusTime);
+  const taskKey = outlook ? key + "|outlook" : key;
   const refreshFamily = observationRefreshFamilyKey(date, model);
   const forceRefreshRequested = params.get("refresh") === "1";
   const now = Date.now();
@@ -154,6 +164,15 @@ export async function GET(request: NextRequest) {
   try {
     const cached = await readObservationSnapshot(key);
     const cachedAge = cached ? snapshotAgeMs(cached) : Number.POSITIVE_INFINITY;
+    if (params.get("cache_only") === "1") {
+      if (!cached || cached.date !== date || cached.model !== model || cached.days !== days ||
+          cached.focusTime !== focusTime) {
+        return jsonError("cache-only-miss", 429, { "X-Observation-Cache": "cache-only-miss" });
+      }
+      return NextResponse.json(cachedAge >= SNAPSHOT_TTL_MS ? markSnapshotStale(cached) : cached, {
+        headers: { "Cache-Control": "no-store", "X-Observation-Cache": "cache-only" },
+      });
+    }
 
     if (
       !forceRefreshRequested &&
@@ -189,7 +208,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    activeTask = inFlight.get(key) ?? null;
+    activeTask = inFlight.get(taskKey) ?? null;
     if (
       refreshSuppressed &&
       !activeTask &&
@@ -226,7 +245,7 @@ export async function GET(request: NextRequest) {
         );
         try {
           const weather = await fetchFinderWeatherRange(
-            dates,
+            inputDates,
             sharedController.signal,
             effectiveForceRefresh,
             model,
@@ -239,21 +258,38 @@ export async function GET(request: NextRequest) {
               response.data,
             ]),
           );
-          return buildObservationSnapshot(
+          const built = buildObservationSnapshot(
             date,
             days,
             model,
             weatherByDate,
             focusTime,
           );
+          // Match the keys read by the map. A focus score is valid for its own hour only.
+          if (outlook && effectiveForceRefresh && today !== getShanghaiDate()) {
+            throw new Error("上海业务日已变化，请重新读取夜间预报");
+          }
+          if (outlook && effectiveForceRefresh && !built.stale && snapshotAgeMs(built) < SNAPSHOT_TTL_MS) {
+            const nights = outlookDates.map(night => buildObservationSnapshot(night, 1, model, weatherByDate, night + "T20:00"));
+            if (nights.every(item => !item.stale && snapshotAgeMs(item) < SNAPSHOT_TTL_MS)) {
+              for (const item of nights) {
+                const daily = { ...item, focusTime: undefined, focusScores: undefined };
+                await writeObservationSnapshot(observationSnapshotKey(item.date, 1, model), daily);
+                await writeObservationSnapshot(observationSnapshotKey(item.date, 1, model, item.focusTime), item);
+              }
+            }
+          }
+          return built;
         } finally {
           clearTimeout(sharedTimeout);
         }
       })();
-      inFlight.set(key, activeTask);
+      inFlight.set(taskKey, activeTask);
     }
     const snapshot = await activeTask;
-    await writeObservationSnapshot(key, snapshot);
+    if (!cached || (!snapshot.stale && (cached.stale || snapshotAgeMs(snapshot) <= snapshotAgeMs(cached)))) {
+      await writeObservationSnapshot(key, snapshot);
+    }
     if (cacheState === "coalesced" && refreshSuppressed) {
       cacheState = "refresh-cooldown";
     }
@@ -299,8 +335,8 @@ export async function GET(request: NextRequest) {
       timedOut ? 504 : 502,
     );
   } finally {
-    if (activeTask && inFlight.get(key) === activeTask) {
-      inFlight.delete(key);
+    if (activeTask && inFlight.get(taskKey) === activeTask) {
+      inFlight.delete(taskKey);
     }
   }
 }
